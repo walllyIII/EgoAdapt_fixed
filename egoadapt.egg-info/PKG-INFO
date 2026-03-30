@@ -1,0 +1,16 @@
+Metadata-Version: 2.4
+Name: egoadapt
+Version: 0.1.0
+Summary: EgoAdapt: Adaptive Multisensory Distillation and Policy Learning for Efficient Egocentric Perception (ICCV 2025) — fixed reproduction
+Requires-Python: >=3.8
+Requires-Dist: torch>=1.13
+Requires-Dist: torchvision
+Requires-Dist: torchaudio
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: black; extra == "dev"
+Requires-Dist: isort; extra == "dev"
+Dynamic: provides-extra
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary

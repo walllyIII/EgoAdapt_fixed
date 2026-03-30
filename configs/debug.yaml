@@ -1,0 +1,63 @@
+# configs/debug.yaml
+# Tiny config for fast iteration / smoke testing on CPU.
+# Usage: python train_all.py --cfg configs/debug.yaml
+
+model:
+  d: 64
+  n_classes_ar:  10
+  n_classes_asl: 2
+  n_classes_ba:  10
+  audio_channels: 1
+  behavior_dim:   3
+  behavior_T:     8
+  dropout:        0.0
+
+loss:
+  alpha:        0.5
+  beta:         0.1
+  T:            2.0
+  gamma_miscls: 1.0
+  lambdas: [0.3, 0.3, 0.3]
+  eta1:         1.0
+  eta2:         1.0
+
+tau:
+  start:    1.0
+  end:      0.5
+  schedule: linear
+
+train:
+  device: cpu
+  seed:   0
+
+  stage1:
+    epochs:      2
+    batch_size:  2
+    lr:          2.0e-4
+    weight_decay: 0.0
+
+  stage2:
+    epochs:      2
+    batch_size:  2
+    lr:          2.0e-4
+    weight_decay: 0.0
+
+  stage3:
+    epochs:      2
+    batch_size:  2
+    lr_phi:      1.0e-4
+    lr_pi:       2.0e-4
+    weight_decay: 0.0
+
+data:
+  sequence_T:  4
+  img_size:    64
+  audio_T:     32
+
+ckpt:
+  dir:        checkpoints_debug/
+  save_every: 1
+  resume:     null
+
+log:
+  print_every: 1

@@ -1,0 +1,111 @@
+"""
+losses/distillation.py
+KD, CE, feature-alignment and policy efficiency losses.
+Fixed: KLDivLoss now uses reduction='batchmean' (correct PyTorch default for KD),
+       removed size_average kwarg (deprecated since PyTorch 1.9),
+       policy efficiency loss renamed to avoid collision with builtin 'sum'.
+"""
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from dataclasses import dataclass, field
+from typing import List
+
+
+# ──────────────────────────────────────────────
+# Loss weight config (dataclass for convenience)
+# ──────────────────────────────────────────────
+@dataclass
+class CFDLossWeights:
+    alpha: float = 0.5   # weight for KD loss
+    beta:  float = 0.1   # weight for L1 feature alignment
+    T:     float = 4.0   # KD temperature
+
+
+# ──────────────────────────────────────────────
+# Cross-Modal Feature Distillation loss  L_phi
+# ──────────────────────────────────────────────
+def kd_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    T: float = 4.0,
+) -> torch.Tensor:
+    """
+    Soft-target Knowledge Distillation loss (Hinton et al.).
+    Uses KLDivLoss with reduction='batchmean' – the only correct setting.
+    """
+    p_s = F.log_softmax(student_logits / T, dim=-1)
+    p_t = F.softmax(teacher_logits     / T, dim=-1)
+    # FIX: reduction='batchmean', removed deprecated size_average=False
+    return F.kl_div(p_s, p_t, reduction="batchmean") * (T ** 2)
+
+
+def ce_loss(student_logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    return F.cross_entropy(student_logits, labels)
+
+
+def feature_alignment_loss(
+    z_student: torch.Tensor,
+    z_teacher: torch.Tensor,
+) -> torch.Tensor:
+    """L1 alignment between student and teacher feature vectors."""
+    return F.l1_loss(z_student, z_teacher)
+
+
+def cfd_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    z_student: torch.Tensor,
+    z_teacher: torch.Tensor,
+    weights: CFDLossWeights,
+) -> dict:
+    """
+    Combined Stage-1 loss:
+        L_phi = alpha * L_KD  +  (1 - alpha) * CE  +  beta * L1
+    """
+    l_kd  = kd_loss(student_logits, teacher_logits, T=weights.T)
+    l_ce  = ce_loss(student_logits, labels)
+    l_ali = feature_alignment_loss(z_student, z_teacher)
+
+    total = weights.alpha * l_kd + (1 - weights.alpha) * l_ce + weights.beta * l_ali
+    return {"loss": total, "kd": l_kd, "ce": l_ce, "align": l_ali}
+
+
+# ──────────────────────────────────────────────
+# Policy efficiency loss  L_pi
+# ──────────────────────────────────────────────
+def policy_efficiency_loss(
+    masks: torch.Tensor,          # (B, T, K)  soft keep-masks
+    lambdas: List[float],         # per-modality efficiency weights  [λ_0, …, λ_{K-1}]
+) -> torch.Tensor:
+    """
+    Penalises fraction of kept samples per modality.
+    L_eff = Σ_k  λ_k * (mean fraction kept for modality k)^2
+    FIX: renamed from 'sum' to 'policy_efficiency_loss' to avoid shadowing builtin.
+    """
+    assert masks.shape[-1] == len(lambdas), \
+        f"masks has {masks.shape[-1]} modalities but {len(lambdas)} lambdas given"
+    loss = torch.tensor(0.0, device=masks.device)
+    for k, lam in enumerate(lambdas):
+        frac_kept = masks[..., k].mean()    # scalar in [0, 1]
+        loss = loss + lam * frac_kept ** 2
+    return loss
+
+
+def pi_loss(
+    task_logits: torch.Tensor,    # (B, C)
+    labels: torch.Tensor,         # (B,)
+    masks: torch.Tensor,          # (B, T, K)
+    lambdas: List[float],
+    gamma: float = 1.0,
+) -> dict:
+    """
+    Stage-2 policy loss:
+        L_pi = gamma * CE  +  Σ_k λ_k * frac_kept_k^2
+    """
+    l_ce  = ce_loss(task_logits, labels)
+    l_eff = policy_efficiency_loss(masks, lambdas)
+    total = gamma * l_ce + l_eff
+    return {"loss": total, "ce": l_ce, "efficiency": l_eff}

@@ -1,0 +1,74 @@
+# configs/default.yaml
+# Master configuration for EgoAdapt training.
+# Override individual keys with: python train_all.py --cfg configs/default.yaml key=value
+
+# ── Model ──────────────────────────────────────────────────────────────────
+model:
+  d: 256                  # feature dimension (use 64 for quick debug runs)
+  n_classes_ar:   97      # EPIC-KITCHENS action classes
+  n_classes_asl:  2       # EasyCom ASL classes
+  n_classes_ba:   20      # AEA BA classes
+  audio_channels: 1
+  behavior_dim:   3
+  behavior_T:     16
+  dropout:        0.1
+
+# ── Loss weights ───────────────────────────────────────────────────────────
+loss:
+  alpha:       0.5        # KD weight in L_phi
+  beta:        0.1        # L1 alignment weight
+  T:           4.0        # KD temperature
+  gamma_miscls: 1.0       # CE weight in L_pi
+  lambdas: [0.3, 0.3, 0.3]  # per-modality efficiency penalties
+  eta1:        1.0        # L_pi weight in joint loss
+  eta2:        1.0        # L_phi weight in joint loss
+
+# ── Gumbel-Softmax temperature annealing ───────────────────────────────────
+tau:
+  start:    1.0
+  end:      0.1
+  schedule: cosine        # linear | cosine | exponential
+
+# ── Training ───────────────────────────────────────────────────────────────
+train:
+  device:        cpu       # cpu | cuda | cuda:0
+  seed:          42
+
+  stage1:
+    epochs:      30
+    batch_size:  16
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage2:
+    epochs:      20
+    batch_size:  8
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage3:
+    epochs:      10
+    batch_size:  8
+    lr_phi:      1.0e-4
+    lr_pi:       2.0e-4
+    weight_decay: 1.0e-2
+
+# ── Data ───────────────────────────────────────────────────────────────────
+data:
+  sequence_T:    8         # frames per sequence (Stage 2/3)
+  img_size:      224
+  audio_T:       128
+  # Set these to your real data dirs once available:
+  epic_root:     null      # /path/to/EPIC-KITCHENS features
+  easycom_root:  null      # /path/to/EasyCom
+  aea_root:      null      # /path/to/AEA
+
+# ── Checkpointing ──────────────────────────────────────────────────────────
+ckpt:
+  dir:          checkpoints/
+  save_every:   5          # epochs
+  resume:       null       # path to checkpoint to resume from
+
+# ── Logging ────────────────────────────────────────────────────────────────
+log:
+  print_every:  10         # steps

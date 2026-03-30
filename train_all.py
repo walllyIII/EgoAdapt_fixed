@@ -1,0 +1,337 @@
+"""
+train_all.py
+Unified training launcher for EgoAdapt — runs Stage 1 → 2 → 3 sequentially.
+
+Usage:
+    # Full run with default config
+    python train_all.py
+
+    # Debug run (fast, CPU, small model)
+    python train_all.py --cfg configs/debug.yaml
+
+    # Custom overrides
+    python train_all.py --cfg configs/default.yaml train.stage1.lr=1e-3 model.d=128
+
+    # Resume from a checkpoint
+    python train_all.py --cfg configs/default.yaml ckpt.resume=checkpoints/stage1_e05.pt
+
+    # Skip to a specific stage
+    python train_all.py --cfg configs/debug.yaml --start_stage 2 --ckpt_phi checkpoints/stage1_best.pt
+"""
+
+import argparse
+import os
+import random
+
+import torch
+from torch.utils.data import DataLoader
+
+# ── Models ────────────────────────────────────────────────────────────────────
+from egoadapt.models.fusion import CrossModalStudentPhi
+from egoadapt.models.policy_pi_ar import PolicyNetAR
+from egoadapt.models.policy_pi_avloc_ba import PolicyNetASL_BA
+from egoadapt.models.teachers.tim_teacher import TIMTeacher
+from egoadapt.models.teachers.swl_teacher_lite import SWLTeacherLite
+
+# ── Train steps ───────────────────────────────────────────────────────────────
+from egoadapt.train.stage1_cfd import train_step as s1_step
+from egoadapt.train.stage2_policy_ar import train_step_policy_ar
+from egoadapt.train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
+from egoadapt.train.stage3_joint import train_step_joint
+
+# ── Losses ────────────────────────────────────────────────────────────────────
+from egoadapt.losses.distillation import CFDLossWeights
+
+# ── Data ──────────────────────────────────────────────────────────────────────
+from egoadapt.data.datasets import (
+    EPICKitchensStub,
+    SequenceDatasetWrapper,
+    EasyComStub,
+    build_epic_loader,
+)
+
+# ── Utils ─────────────────────────────────────────────────────────────────────
+from egoadapt.utils.config import parse_args_and_config
+from egoadapt.utils.logger import TrainLogger
+from egoadapt.utils.schedulers import anneal_tau
+from egoadapt.utils.optim import build_adamw, build_joint_optimizer
+from egoadapt.utils.ckpt import save_checkpoint, resume_or_init
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+def set_seed(seed: int):
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def total_steps(loader, epochs):
+    return len(loader) * epochs
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ── STAGE 1 ───────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+def run_stage1(cfg, phi, teacher, device, logger):
+    s1 = cfg.train.stage1
+    cfd_w = CFDLossWeights(
+        alpha=cfg.loss.alpha,
+        beta=cfg.loss.beta,
+        T=cfg.loss.T,
+    )
+
+    # ── Data ─────────────────────────────────────────────────────────────────
+    loader = build_epic_loader(
+        batch_size=s1.batch_size,
+        n_samples=s1.batch_size * 200,
+        n_classes=cfg.model.n_classes_ar,
+        img_size=cfg.data.img_size,
+        audio_T=cfg.data.audio_T,
+    )
+    opt = build_adamw(phi, lr=float(s1.lr), weight_decay=float(s1.weight_decay))
+
+    meta   = resume_or_init(cfg.ckpt.resume, phi, opt, device)
+    start_epoch = meta.get("epoch", 0)
+    global_step = meta.get("step",  0)
+    n_total = total_steps(loader, int(s1.epochs))
+
+    print(f"\n{'═'*60}")
+    print(f"  STAGE 1 — Cross-Modal Feature Distillation")
+    print(f"  epochs={s1.epochs}  batch={s1.batch_size}  lr={s1.lr}")
+    print(f"{'═'*60}")
+
+    for epoch in range(start_epoch, int(s1.epochs)):
+        for batch in loader:
+            losses = s1_step(phi, teacher, batch, cfd_w, opt, device)
+            logger.log(stage=1, epoch=epoch, step=global_step, losses=losses)
+            global_step += 1
+
+        # Checkpoint
+        if (epoch + 1) % int(cfg.ckpt.save_every) == 0:
+            path = os.path.join(cfg.ckpt.dir, f"stage1_e{epoch+1:03d}.pt")
+            save_checkpoint(path, phi, opt, global_step, epoch + 1)
+
+    # Save final
+    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_final.pt"), phi, opt, global_step, int(s1.epochs))
+    print("  Stage 1 complete ✓")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ── STAGE 2 ───────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
+    s2 = cfg.train.stage2
+    lambdas = list(cfg.loss.lambdas)
+
+    # ── AR loader ─────────────────────────────────────────────────────────────
+    base_epic = EPICKitchensStub(
+        n_samples=s2.batch_size * int(cfg.data.sequence_T) * 100,
+        n_classes=cfg.model.n_classes_ar,
+        img_size=cfg.data.img_size,
+        audio_T=cfg.data.audio_T,
+    )
+    seq_ds_ar  = SequenceDatasetWrapper(base_epic, T=int(cfg.data.sequence_T))
+    loader_ar  = DataLoader(seq_ds_ar,  batch_size=s2.batch_size, shuffle=True)
+
+    # ── ASL/BA loader ─────────────────────────────────────────────────────────
+    easycom_ds = EasyComStub(
+        n_samples=s2.batch_size * 100,
+        n_classes_asl=cfg.model.n_classes_asl,
+        T=int(cfg.data.sequence_T),
+        img_size=cfg.data.img_size,
+    )
+    loader_ab  = DataLoader(easycom_ds, batch_size=s2.batch_size, shuffle=True)
+
+    opt_ar = build_adamw(pi_ar, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
+    opt_ab = build_adamw(pi_ab, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
+
+    n_total_ar = total_steps(loader_ar, int(s2.epochs))
+    global_step = 0
+
+    print(f"\n{'═'*60}")
+    print(f"  STAGE 2 — Policy Learning (AR + ASL + BA)")
+    print(f"  epochs={s2.epochs}  batch={s2.batch_size}  lr={s2.lr}")
+    print(f"{'═'*60}")
+
+    for epoch in range(int(s2.epochs)):
+        # ── AR ────────────────────────────────────────────────────────────────
+        for batch_seq in loader_ar:
+            tau = anneal_tau(
+                global_step, n_total_ar,
+                tau_start=float(cfg.tau.start),
+                tau_end=float(cfg.tau.end),
+                schedule=str(cfg.tau.schedule),
+            )
+            losses = train_step_policy_ar(
+                phi, pi_ar, batch_seq, lambdas,
+                gamma_miscls=float(cfg.loss.gamma_miscls),
+                tau=tau, optimizer=opt_ar, device=device,
+            )
+            logger.log(1, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
+            global_step += 1
+
+        # ── ASL ───────────────────────────────────────────────────────────────
+        for batch_seq in loader_ab:
+            tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
+            losses = train_step_policy_avloc_ba(
+                phi, pi_ab, batch_seq, lambdas, task="asl",
+                gamma_miscls=float(cfg.loss.gamma_miscls),
+                tau=tau, optimizer=opt_ab, device=device,
+            )
+            logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
+
+        # ── BA ────────────────────────────────────────────────────────────────
+        for batch_seq in loader_ab:
+            tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
+            losses = train_step_policy_avloc_ba(
+                phi, pi_ab, batch_seq, lambdas, task="ba",
+                gamma_miscls=float(cfg.loss.gamma_miscls),
+                tau=tau, optimizer=opt_ab, device=device,
+            )
+            logger.log(2, epoch, global_step, {f"ba_{k}": v for k, v in losses.items()})
+
+        if (epoch + 1) % int(cfg.ckpt.save_every) == 0:
+            save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage2_e{epoch+1:03d}.pt"), pi_ar, opt_ar, global_step, epoch + 1)
+
+    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_final.pt"), pi_ar, opt_ar, global_step, int(s2.epochs))
+    print("  Stage 2 complete ✓")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ── STAGE 3 ───────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+def run_stage3(cfg, phi, pi_ar, device, logger):
+    s3 = cfg.train.stage3
+    lambdas = list(cfg.loss.lambdas)
+    cfd_w   = CFDLossWeights(alpha=float(cfg.loss.alpha), beta=float(cfg.loss.beta), T=float(cfg.loss.T))
+
+    base_epic = EPICKitchensStub(
+        n_samples=s3.batch_size * int(cfg.data.sequence_T) * 100,
+        n_classes=cfg.model.n_classes_ar,
+        img_size=cfg.data.img_size,
+        audio_T=cfg.data.audio_T,
+    )
+    seq_ds  = SequenceDatasetWrapper(base_epic, T=int(cfg.data.sequence_T))
+    loader  = DataLoader(seq_ds, batch_size=s3.batch_size, shuffle=True)
+    opt     = build_joint_optimizer(
+        phi, pi_ar,
+        lr_phi=float(s3.lr_phi), lr_pi=float(s3.lr_pi),
+        weight_decay=float(s3.weight_decay),
+    )
+
+    n_total     = total_steps(loader, int(s3.epochs))
+    global_step = 0
+
+    print(f"\n{'═'*60}")
+    print(f"  STAGE 3 — Joint Finetuning (phi + pi_ar)")
+    print(f"  epochs={s3.epochs}  batch={s3.batch_size}  lr_phi={s3.lr_phi}  lr_pi={s3.lr_pi}")
+    print(f"{'═'*60}")
+
+    for epoch in range(int(s3.epochs)):
+        for batch_seq in loader:
+            B_actual = batch_seq["I_seq"].shape[0]
+            T_actual = batch_seq["I_seq"].shape[1]
+            teacher_logits_seq = torch.randn(B_actual, T_actual, cfg.model.n_classes_ar)
+
+            tau = anneal_tau(global_step, n_total, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
+            losses = train_step_joint(
+                phi, pi_ar, batch_seq, teacher_logits_seq,
+                cfd_w=cfd_w,
+                lambdas=lambdas,
+                gamma_miscls=float(cfg.loss.gamma_miscls),
+                tau=tau,
+                eta1=float(cfg.loss.eta1),
+                eta2=float(cfg.loss.eta2),
+                optimizer=opt,
+                device=device,
+            )
+            logger.log(3, epoch, global_step, losses)
+            global_step += 1
+
+        if (epoch + 1) % int(cfg.ckpt.save_every) == 0:
+            path = os.path.join(cfg.ckpt.dir, f"stage3_e{epoch+1:03d}.pt")
+            save_checkpoint(path, phi, opt, global_step, epoch + 1)
+
+    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_final.pt"), phi, opt, global_step, int(s3.epochs))
+    print("  Stage 3 complete ✓")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ── MAIN ──────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+def main():
+    extra_parser = argparse.ArgumentParser(add_help=False)
+    extra_parser.add_argument("--start_stage", type=int, default=1, choices=[1, 2, 3])
+    extra_parser.add_argument("--ckpt_phi",    default=None, help="Pre-load phi weights")
+    known, remaining = extra_parser.parse_known_args()
+
+    # parse_args_and_config handles --cfg and key=value overrides
+    import sys
+    sys.argv = [sys.argv[0]] + remaining
+    cfg, _ = parse_args_and_config()
+
+    set_seed(int(cfg.train.seed))
+    device = str(cfg.train.device)
+    d      = int(cfg.model.d)
+    os.makedirs(str(cfg.ckpt.dir), exist_ok=True)
+
+    log_path = os.path.join(str(cfg.ckpt.dir), "train_log.csv")
+    logger   = TrainLogger(csv_path=log_path, print_every=int(cfg.log.print_every))
+
+    print("\n" + "═" * 60)
+    print("  EgoAdapt — Training Launcher")
+    print("═" * 60)
+    print(f"  device      : {device}")
+    print(f"  feature dim : {d}")
+    print(f"  start stage : {known.start_stage}")
+    print(f"  ckpt dir    : {cfg.ckpt.dir}")
+
+    # ── Build shared models ───────────────────────────────────────────────────
+    phi = CrossModalStudentPhi(
+        n_classes=int(cfg.model.n_classes_ar),
+        d=d,
+        audio_channels=int(cfg.model.audio_channels),
+        behavior_dim=int(cfg.model.behavior_dim),
+        behavior_T=int(cfg.model.behavior_T),
+        dropout=float(cfg.model.dropout),
+    ).to(device)
+
+    if known.ckpt_phi:
+        from egoadapt.utils.ckpt import load_checkpoint
+        load_checkpoint(known.ckpt_phi, phi, device=device, strict=False)
+
+    pi_ar = PolicyNetAR(d_feat=d, n_modalities=3).to(device)
+    pi_ab = PolicyNetASL_BA(
+        d_feat=d, n_modalities=3,
+        n_classes_asl=int(cfg.model.n_classes_asl),
+        n_classes_ba=int(cfg.model.n_classes_ba),
+    ).to(device)
+
+    # ── Teachers ─────────────────────────────────────────────────────────────
+    teacher = TIMTeacher(
+        cfg={"num_classes": int(cfg.model.n_classes_ar)},
+        ckpt_path=None,   # replace with real TIM ckpt when available
+        device=device,
+    )
+
+    # ── Run stages ───────────────────────────────────────────────────────────
+    if known.start_stage <= 1:
+        run_stage1(cfg, phi, teacher, device, logger)
+
+    if known.start_stage <= 2:
+        run_stage2(cfg, phi, pi_ar, pi_ab, device, logger)
+
+    if known.start_stage <= 3:
+        run_stage3(cfg, phi, pi_ar, device, logger)
+
+    logger.close()
+
+    print(f"\n{'═'*60}")
+    print("  ALL STAGES COMPLETE ✅")
+    print(f"  Logs saved to: {log_path}")
+    print(f"{'═'*60}\n")
+
+
+if __name__ == "__main__":
+    main()

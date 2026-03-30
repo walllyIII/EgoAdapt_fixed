@@ -1,0 +1,3 @@
+[submodule "external/TIM"]
+	path = external/TIM
+	url = https://github.com/JacobChalk/TIM
