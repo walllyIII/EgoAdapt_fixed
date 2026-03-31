@@ -46,8 +46,9 @@ from egoadapt.losses.distillation import CFDLossWeights
 from egoadapt.data.datasets import (
     EPICKitchensStub,
     SequenceDatasetWrapper,
-    EasyComStub,
     build_epic_loader,
+    build_easycom_loader,
+    build_aea_loader,
 )
 
 # ── Utils ─────────────────────────────────────────────────────────────────────
@@ -134,14 +135,29 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
     seq_ds_ar  = SequenceDatasetWrapper(base_epic, T=int(cfg.data.sequence_T))
     loader_ar  = DataLoader(seq_ds_ar,  batch_size=s2.batch_size, shuffle=True)
 
-    # ── ASL/BA loader ─────────────────────────────────────────────────────────
-    easycom_ds = EasyComStub(
-        n_samples=s2.batch_size * 100,
-        n_classes_asl=cfg.model.n_classes_asl,
+    # ── ASL loader (EasyCom) ──────────────────────────────────────────────────
+    loader_asl = build_easycom_loader(
+        easycom_root=getattr(cfg.data, "easycom_root", None),
+        batch_size=s2.batch_size,
         T=int(cfg.data.sequence_T),
         img_size=cfg.data.img_size,
+        audio_T=cfg.data.audio_T,
+        behavior_T=cfg.model.behavior_T,
+        n_classes_asl=cfg.model.n_classes_asl,
+        split="train",
     )
-    loader_ab  = DataLoader(easycom_ds, batch_size=s2.batch_size, shuffle=True)
+
+    # ── BA loader (AEA) ───────────────────────────────────────────────────────
+    loader_ba = build_aea_loader(
+        aea_root=getattr(cfg.data, "aea_root", None),
+        batch_size=s2.batch_size,
+        T=int(cfg.data.sequence_T),
+        img_size=cfg.data.img_size,
+        audio_T=cfg.data.audio_T,
+        behavior_T=cfg.model.behavior_T,
+        n_classes_ba=cfg.model.n_classes_ba,
+        split="train",
+    )
 
     opt_ar = build_adamw(pi_ar, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
     opt_ab = build_adamw(pi_ab, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
@@ -172,7 +188,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
             global_step += 1
 
         # ── ASL ───────────────────────────────────────────────────────────────
-        for batch_seq in loader_ab:
+        for batch_seq in loader_asl:
             tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
             losses = train_step_policy_avloc_ba(
                 phi, pi_ab, batch_seq, lambdas, task="asl",
@@ -182,7 +198,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
             logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
 
         # ── BA ────────────────────────────────────────────────────────────────
-        for batch_seq in loader_ab:
+        for batch_seq in loader_ba:
             tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
             losses = train_step_policy_avloc_ba(
                 phi, pi_ab, batch_seq, lambdas, task="ba",

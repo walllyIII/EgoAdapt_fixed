@@ -8,8 +8,8 @@ Fixed: teacher_logits_seq shape handled correctly (B,T,C) → mean over T,
 import torch
 from typing import Dict, List
 
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.losses.distillation import cfd_loss, pi_loss, CFDLossWeights
+from models.fusion import CrossModalStudentPhi
+from losses.distillation import cfd_loss, pi_loss, CFDLossWeights
 
 
 def train_step_joint(

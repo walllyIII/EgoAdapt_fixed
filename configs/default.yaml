@@ -58,10 +58,10 @@ data:
   sequence_T:    8         # frames per sequence (Stage 2/3)
   img_size:      224
   audio_T:       128
-  # Set these to your real data dirs once available:
-  epic_root:     null      # /path/to/EPIC-KITCHENS features
-  easycom_root:  null      # /path/to/EasyCom
-  aea_root:      null      # /path/to/AEA
+  # Real dataset roots (set to null to fall back to random stubs)
+  epic_root:     null                                                             # EPIC-KITCHENS: pending TIM feature extraction
+  easycom_root:  /run/media/Wallyxc/Elements/EgoAdapt_Data/EasyComDataset       # EasyCom for ASL
+  aea_root:      /run/media/Wallyxc/Elements/EgoAdapt_Data/AEA_Data             # AEA for BA
 
 # ── Checkpointing ──────────────────────────────────────────────────────────
 ckpt:

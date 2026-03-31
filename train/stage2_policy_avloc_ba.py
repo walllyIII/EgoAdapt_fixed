@@ -6,9 +6,9 @@ Stage-2: Train policy network pi for ASL / BA.
 import torch
 from typing import Dict, List
 
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.models.policy_pi_avloc_ba import PolicyNetASL_BA
-from egoadapt.losses.distillation import pi_loss
+from models.fusion import CrossModalStudentPhi
+from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from losses.distillation import pi_loss
 
 
 def train_step_policy_avloc_ba(

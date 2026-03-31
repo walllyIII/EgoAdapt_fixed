@@ -9,8 +9,8 @@ Fixed: optimizer.zero_grad() called before forward (not after),
 import torch
 from typing import Dict
 
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.losses.distillation import cfd_loss, CFDLossWeights
+from models.fusion import CrossModalStudentPhi
+from losses.distillation import cfd_loss, CFDLossWeights
 
 
 def train_step(
@@ -51,7 +51,7 @@ def train_step(
 
     # Teacher forward (no gradients needed)
     with torch.no_grad():
-        teacher_out    = teacher(batch["teacher_inputs"])
+        teacher_out    = teacher(batch.get("teacher_inputs"))
         teacher_logits = teacher_out["logits"].to(device)   # (B, C)
         # Teacher feature vector: use its embedding if available
         z_teacher = teacher_out.get("z", z_student.detach())

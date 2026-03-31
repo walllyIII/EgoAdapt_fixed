@@ -13,32 +13,28 @@ import argparse
 import torch
 
 # ── Models ────────────────────────────────────────────────────────────────────
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.models.policy_pi_ar import PolicyNetAR
-from egoadapt.models.policy_pi_avloc_ba import PolicyNetASL_BA
-from egoadapt.models.teachers.tim_teacher import TIMTeacher
-from egoadapt.models.teachers.swl_teacher_lite import SWLTeacherLite
+from models.fusion import CrossModalStudentPhi
+from models.policy_pi_ar import PolicyNetAR
+from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from models.teachers.tim_teacher import TIMTeacher
+from models.teachers.swl_teacher_lite import SWLTeacherLite
 
 # ── Losses ────────────────────────────────────────────────────────────────────
-from egoadapt.losses.distillation import CFDLossWeights
+from losses.distillation import CFDLossWeights
 
 # ── Train steps ───────────────────────────────────────────────────────────────
-from egoadapt.train.stage1_cfd import train_step
-from egoadapt.train.stage2_policy_ar import train_step_policy_ar
-from egoadapt.train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
-from egoadapt.train.stage3_joint import train_step_joint
+from train.stage1_cfd import train_step
+from train.stage2_policy_ar import train_step_policy_ar
+from train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
+from train.stage3_joint import train_step_joint
 
 # ── Data ──────────────────────────────────────────────────────────────────────
-from egoadapt.data.datasets import build_epic_loader, build_epic_seq_loader, EasyComStub
+from data.datasets import build_epic_loader, build_epic_seq_loader, EasyComStub
 from torch.utils.data import DataLoader
 
 # ── Utils ─────────────────────────────────────────────────────────────────────
-from egoadapt.utils.schedulers import anneal_tau
-from egoadapt.utils.optim import build_adamw, build_joint_optimizer
-
-for i in {1..33}; do wget --directory-prefix=/run/media/Wallyxc/Elements/EasyComDataset/ --continue https://github.com/facebookresearch/EasyComDataset/releases/download/v1.0.0/EasyComDataset.tar.gz.$(printf "%03d" $i); done;
-cat /run/media/Wallyxc/Elements/EgoAdapt_Data/EasyComDataset/EasyComDataset.tar.gz.??? | unpigz | tar -xvC /run/media/Wallyxc/Elements/EgoAdapt_Data/EasyComDataset/
-
+from utils.schedulers import anneal_tau
+from utils.optim import build_adamw, build_joint_optimizer
 
 SEPARATOR = "─" * 60
 
@@ -65,7 +61,6 @@ def main(device: str = "cpu", d: int = 64, B: int = 2, T: int = 4):
 
     # ─────────────────────────────────────────────────────────────────────────
     header("STAGE 1 — Cross-Modal Feature Distillation  (AR / TIM teacher)")
-
     tim_teacher = TIMTeacher(cfg={"num_classes": 10}, ckpt_path=None, device=device)
     loader_s1   = build_epic_loader(batch_size=B, n_samples=B * 4, n_classes=10)
     opt_s1      = build_adamw(phi, lr=2e-4)
@@ -133,7 +128,7 @@ def main(device: str = "cpu", d: int = 64, B: int = 2, T: int = 4):
     # ─────────────────────────────────────────────────────────────────────────
     header("STAGE 2 — Policy Learning  (ASL)")
 
-    pi_ab      = PolicyNetASL_BA(d_feat=d, n_modalities=3, n_classes_asl=2, n_classes_ba=10).to(device)
+    pi_ab      = PolicyNetASL_BA(d_feat=d, n_modalities=3, n_classes_asl=2, n_classes_ba=20).to(device)
     opt_s2_ab  = build_adamw(pi_ab, lr=2e-4)
     ds_easycom = EasyComStub(n_samples=B * T * 4, n_classes_asl=2, T=T)
     loader_asl = DataLoader(ds_easycom, batch_size=B, shuffle=True)

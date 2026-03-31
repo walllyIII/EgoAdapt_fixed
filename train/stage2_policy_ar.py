@@ -7,9 +7,9 @@ Fixed: phi run in eval/no_grad mode (frozen); tau properly passed to pi.forward(
 import torch
 from typing import Dict, List
 
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.models.policy_pi_ar import PolicyNetAR
-from egoadapt.losses.distillation import pi_loss
+from models.fusion import CrossModalStudentPhi
+from models.policy_pi_ar import PolicyNetAR
+from losses.distillation import pi_loss
 
 
 def train_step_policy_ar(
