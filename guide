@@ -1,0 +1,43 @@
+  3. ASL/BA training and evaluation scripts
+
+  Training:
+  # Both ASL and BA (recommended — pi_ab shares weights)
+  python train_asl_ba.py --cfg configs/default.yaml \
+      --ckpt_phi checkpoints/stage1_final.pt
+
+  # Resume after interruption
+  python train_asl_ba.py --cfg configs/default.yaml \
+      --ckpt_phi checkpoints/stage1_final.pt \
+      --resume   checkpoints/aslba_e010.pt
+
+  # ASL only
+  python train_asl_ba.py --cfg configs/default.yaml --tasks asl \
+      --ckpt_phi checkpoints/stage1_final.pt
+
+  # BA only
+  python train_asl_ba.py --cfg configs/default.yaml --tasks ba \
+      --ckpt_phi checkpoints/stage1_final.pt
+
+  # Debug (no real data, random phi)
+  python train_asl_ba.py --cfg configs/debug.yaml
+
+  Output checkpoint: checkpoints/aslba_final.pt (pi_ab weights).
+
+  Evaluation (evaluate.py already supports per-task via --task):
+  # AR
+  python evaluate.py --cfg configs/default.yaml \
+      --ckpt_phi    checkpoints/stage3_final.pt \
+      --ckpt_pi_ar  checkpoints/stage2_final.pt \
+      --task ar
+
+  # ASL
+  python evaluate.py --cfg configs/default.yaml \
+      --ckpt_phi    checkpoints/stage1_final.pt \
+      --ckpt_pi_ab  checkpoints/aslba_final.pt \
+      --task asl
+
+  # BA
+  python evaluate.py --cfg configs/default.yaml \
+      --ckpt_phi    checkpoints/stage1_final.pt \
+      --ckpt_pi_ab  checkpoints/aslba_final.pt \
+      --task ba

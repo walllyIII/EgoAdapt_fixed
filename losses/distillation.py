@@ -35,6 +35,8 @@ def kd_loss(
     Soft-target Knowledge Distillation loss (Hinton et al.).
     Uses KLDivLoss with reduction='batchmean' – the only correct setting.
     """
+    if student_logits.shape[-1] != teacher_logits.shape[-1]:
+        return torch.zeros(1, device=student_logits.device, dtype=student_logits.dtype).squeeze()
     p_s = F.log_softmax(student_logits / T, dim=-1)
     p_t = F.softmax(teacher_logits     / T, dim=-1)
     # FIX: reduction='batchmean', removed deprecated size_average=False

@@ -1,53 +1,80 @@
 """
 models/fusion.py
-Late-fusion head + CrossModalStudentPhi container (phi).
-Fixed: consistent forward() return dict keys, removed stale import aliases.
+Attentive fusion head + CrossModalStudentPhi container (phi).
+
+Student module (paper §3.2): 2 MHA layers (8 heads) followed by FC(512).
+Three modality embeddings z_v, z_a, z_b are stacked as a 3-token sequence,
+processed by 2 rounds of self-attention, then mean-pooled and projected
+through a 2-layer FC (d → 512 → n_classes).
 """
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from .encoders import VisionEncoder, AudioEncoder, BehaviorEncoder
 
 
-class LateFusionHead(nn.Module):
+class AttentiveFusionHead(nn.Module):
     """
-    Concatenate three modality embeddings → shared representation → logits.
+    2-layer MHA (8 heads) + FC(512) fusion.
+
+    z_v, z_a, z_b are used as 3 tokens for self-attention;
+    the mean-pooled attended representation feeds a 2-layer FC head.
     """
 
-    def __init__(self, d: int = 256, n_classes: int = 97, dropout: float = 0.1):
+    def __init__(
+        self,
+        d: int = 256,
+        n_classes: int = 97,
+        n_heads: int = 8,
+        n_mha: int = 2,
+        fc_hidden: int = 512,
+        dropout: float = 0.1,
+    ):
         super().__init__()
-        self.norm = nn.LayerNorm(d * 3)
-        self.fc1 = nn.Linear(d * 3, d)
-        self.act = nn.GELU()
-        self.drop = nn.Dropout(dropout)
-        self.fc2 = nn.Linear(d, n_classes)
+        self.mha_layers = nn.ModuleList([
+            nn.MultiheadAttention(d, n_heads, batch_first=True, dropout=dropout)
+            for _ in range(n_mha)
+        ])
+        self.norms = nn.ModuleList([nn.LayerNorm(d) for _ in range(n_mha)])
+        self.fc = nn.Sequential(
+            nn.Linear(d, fc_hidden),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(fc_hidden, n_classes),
+        )
 
-    def forward(self, z_v: torch.Tensor, z_a: torch.Tensor, z_b: torch.Tensor):
+    def forward(
+        self,
+        z_v: torch.Tensor,
+        z_a: torch.Tensor,
+        z_b: torch.Tensor,
+    ):
         """
         Args:
             z_v, z_a, z_b : (B, d) per-modality embeddings
         Returns:
-            z_phi : (B, d)   – joint embedding
-            logits: (B, C)
+            z_phi  : (B, d)  joint embedding (mean of attended tokens)
+            logits : (B, C)
         """
-        cat = torch.cat([z_v, z_a, z_b], dim=-1)  # (B, 3d)
-        cat = self.norm(cat)
-        z_phi = self.act(self.fc1(cat))            # (B, d)
-        logits = self.fc2(self.drop(z_phi))        # (B, C)
+        x = torch.stack([z_v, z_a, z_b], dim=1)   # (B, 3, d)
+        for mha, norm in zip(self.mha_layers, self.norms):
+            attn_out, _ = mha(x, x, x)
+            x = norm(x + attn_out)                 # residual + LN
+        z_phi  = x.mean(dim=1)                     # (B, d)
+        logits = self.fc(z_phi)                    # (B, C)
         return z_phi, logits
 
 
 class CrossModalStudentPhi(nn.Module):
     """
-    Full student model phi = encoders + late fusion.
+    Full student model phi = encoders + attentive fusion.
 
     Forward call:
         out = phi(I, A, B)
-        out["z_phi"]   – (B, d)   joint feature
-        out["logits"]  – (B, C)   class predictions
-        out["z_v"], out["z_a"], out["z_b"]  – individual modality features
+        out["z_phi"]          – (B, d)   joint feature
+        out["logits"]         – (B, C)   class predictions
+        out["z_v"], ["z_a"], ["z_b"]  – individual modality features
     """
 
     def __init__(
@@ -63,7 +90,9 @@ class CrossModalStudentPhi(nn.Module):
         self.vision_enc   = VisionEncoder(in_channels=3, d=d)
         self.audio_enc    = AudioEncoder(in_channels=audio_channels, d=d)
         self.behavior_enc = BehaviorEncoder(in_dim=behavior_dim, T=behavior_T, d=d)
-        self.fusion       = LateFusionHead(d=d, n_classes=n_classes, dropout=dropout)
+        self.fusion       = AttentiveFusionHead(
+            d=d, n_classes=n_classes, n_heads=8, n_mha=2, fc_hidden=512, dropout=dropout
+        )
 
     def forward(
         self,

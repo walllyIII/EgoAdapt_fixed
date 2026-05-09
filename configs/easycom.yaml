@@ -1,0 +1,23 @@
+# configs/easycom.yaml
+# EasyCom-specific overrides (ASL / BA tasks).
+# Paper: τ=10.0, 50 total epochs for EasyCom (vs τ=1.0, 150 epochs for EpicKitchens).
+#
+# Usage (CLI key=value overrides applied on top of default.yaml):
+#   python train_all.py --cfg configs/default.yaml \
+#       tau.start=10.0 \
+#       train.stage1.epochs=35 \
+#       train.stage2.epochs=10 \
+#       train.stage3.epochs=5
+
+tau:
+  start:    10.0   # paper: τ=10.0 for EasyCom Gumbel-Softmax temperature
+  end:      0.1
+  schedule: cosine
+
+train:
+  stage1:
+    epochs: 35    # 35 + 10 + 5 = 50 total (paper §5)
+  stage2:
+    epochs: 10
+  stage3:
+    epochs: 5

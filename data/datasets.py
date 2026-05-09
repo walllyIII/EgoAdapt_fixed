@@ -21,6 +21,7 @@ Dependencies for real datasets:
 
 import os
 import json
+import random
 import re
 import numpy as np
 import torch
@@ -41,20 +42,178 @@ except ImportError:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# EPIC-KITCHENS stub (AR task — real implementation pending TIM feature extraction)
+# ─────────────────────────────────────────────────────────────────────────────
+# EPIC-KITCHENS real dataset (Action Recognition)
+# ─────────────────────────────────────────────────────────────────────────────
+try:
+    import pandas as _pd
+    _HAVE_PD = True
+except ImportError:
+    _HAVE_PD = False
+
+
+class EPICKitchensDataset(Dataset):
+    """
+    EPIC-KITCHENS-100 dataset for Action Recognition (Stage 1 / AR task).
+
+    Prerequisites:
+        1. Extract tar files:   python data/extract_epic_frames.py --root <epic_root>
+        2. Extract annotations: unzip annotations.zip -d <annot_dir>
+        3. Install deps:        pip install pandas opencv-python-headless
+        4. (Optional) Extract TIM features — see data/extract_epic_audio.py and
+           external/TIM/feature_extractors/README.md. Pass the resulting .npy
+           directories as visual_feat_dir / audio_feat_dir to get real TIM
+           distillation instead of zero-padded fallbacks.
+
+    Expected layout after tar extraction:
+        {root}/{participant_id}/rgb_frames/{video_id}/frame_{N:010d}.jpg
+
+    TIM feature layout (one .npy per video, shape (N_clips, D)):
+        {visual_feat_dir}/{video_id}.npy   D=2048  (OmniVore+VideoMAE merged)
+        {audio_feat_dir}/{video_id}.npy    D=2304  (AuditorySlowFast)
+
+    Annotation pkl (pandas DataFrame) required columns:
+        participant_id, video_id, start_frame, stop_frame, verb_class
+    """
+
+    _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    _STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+    def __init__(
+        self,
+        root: str,
+        annot_dir: str,
+        split: str = "train",
+        img_size: int = 224,
+        audio_T: int = 128,
+        behavior_T: int = 16,
+        n_classes: int = 97,
+        visual_feat_dir: Optional[str] = None,
+        audio_feat_dir: Optional[str] = None,
+        feat_stride: int = 60,
+    ):
+        if not _HAVE_PD:
+            raise ImportError("pandas is required: pip install pandas")
+        if not _HAVE_CV2:
+            raise ImportError("opencv is required: pip install opencv-python-headless")
+
+        self.root            = root
+        self.img_size        = img_size
+        self.audio_T         = audio_T
+        self.behavior_T      = behavior_T
+        self.n_classes       = n_classes
+        self.visual_feat_dir = visual_feat_dir
+        self.audio_feat_dir  = audio_feat_dir
+        self.feat_stride     = feat_stride  # EPIC-KITCHENS is 60fps; 1 feature per second → stride=60
+
+        # Cache for .npy feature arrays (video_id → np.ndarray) to avoid re-loading
+        self._feat_cache_v: dict = {}
+        self._feat_cache_a: dict = {}
+
+        pkl_name = "EPIC_100_train.pkl" if split == "train" else "EPIC_100_validation.pkl"
+        pkl_path = os.path.join(annot_dir, "EPIC", pkl_name)
+        if not os.path.isfile(pkl_path):
+            raise FileNotFoundError(
+                f"Annotation file not found: {pkl_path}\n"
+                f"Run: unzip annotations.zip -d {annot_dir}"
+            )
+
+        import pandas as pd
+        df = pd.read_pickle(pkl_path)
+
+        self.samples: List[Tuple[str, str, int, int, int]] = []
+        for _, row in df.iterrows():
+            pid   = str(row["participant_id"])
+            vid   = str(row["video_id"])
+            sf    = int(row["start_frame"])
+            ef    = int(row["stop_frame"])
+            label = int(row["verb_class"])
+            if label >= n_classes or ef <= sf:
+                continue
+            frames_dir = os.path.join(root, pid, "rgb_frames", vid)
+            if not os.path.isdir(frames_dir):
+                continue
+            self.samples.append((frames_dir, vid, sf, ef, label))
+
+        if not self.samples:
+            raise ValueError(
+                "No valid samples found. Extract tar files first:\n"
+                "  python data/extract_epic_frames.py --root <epic_root>"
+            )
+
+        has_v = visual_feat_dir and os.path.isdir(visual_feat_dir)
+        has_a = audio_feat_dir  and os.path.isdir(audio_feat_dir)
+        print(f"[EPIC] visual features: {'YES (' + visual_feat_dir + ')' if has_v else 'NO — zeros'}")
+        print(f"[EPIC] audio  features: {'YES (' + audio_feat_dir  + ')' if has_a else 'NO — zeros'}")
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int) -> dict:
+        frames_dir, video_id, start_frame, end_frame, label = self.samples[idx]
+        frame_num  = random.randint(start_frame, end_frame)
+        frame_path = os.path.join(frames_dir, f"frame_{frame_num:010d}.jpg")
+
+        I = self._load_frame(frame_path)
+        A = torch.zeros(1, self.audio_T)
+        B = torch.zeros(self.behavior_T, 3)
+        y = torch.tensor(label, dtype=torch.long)
+
+        v_feat, a_feat = self._load_teacher_feats(video_id, frame_num)
+        teacher_inputs = {
+            "video_features": v_feat,
+            "audio_features": a_feat,
+            "labels":         y.unsqueeze(0),
+        }
+        return {"I": I, "A": A, "B": B, "y": y, "teacher_inputs": teacher_inputs}
+
+    def _load_teacher_feats(self, video_id: str, frame_num: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Load pre-extracted TIM features for a given video and frame position."""
+        feat_idx = max(0, frame_num // self.feat_stride)
+
+        # Visual (OmniVore+VideoMAE merged, D=2048)
+        v_feat = torch.zeros(1, 2048)
+        if self.visual_feat_dir:
+            if video_id not in self._feat_cache_v:
+                npy = os.path.join(self.visual_feat_dir, video_id + ".npy")
+                self._feat_cache_v[video_id] = np.load(npy) if os.path.isfile(npy) else None
+            arr = self._feat_cache_v.get(video_id)
+            if arr is not None:
+                idx = min(feat_idx, len(arr) - 1)
+                v_feat = torch.from_numpy(arr[idx : idx + 1].astype(np.float32))
+
+        # Audio (AuditorySlowFast, D=2304)
+        a_feat = torch.zeros(1, 2304)
+        if self.audio_feat_dir:
+            if video_id not in self._feat_cache_a:
+                npy = os.path.join(self.audio_feat_dir, video_id + ".npy")
+                self._feat_cache_a[video_id] = np.load(npy) if os.path.isfile(npy) else None
+            arr = self._feat_cache_a.get(video_id)
+            if arr is not None:
+                idx = min(feat_idx, len(arr) - 1)
+                a_feat = torch.from_numpy(arr[idx : idx + 1].astype(np.float32))
+
+        return v_feat, a_feat
+
+    def _load_frame(self, path: str) -> torch.Tensor:
+        if os.path.isfile(path):
+            frame = cv2.imread(path)
+            if frame is not None:
+                frame = cv2.resize(
+                    cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
+                    (self.img_size, self.img_size),
+                )
+                arr = frame.astype(np.float32) / 255.0
+                arr = (arr - self._MEAN) / self._STD
+                return torch.from_numpy(arr).permute(2, 0, 1)
+        return torch.zeros(3, self.img_size, self.img_size)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# EPIC-KITCHENS stub (fallback when real data is unavailable)
 # ─────────────────────────────────────────────────────────────────────────────
 class EPICKitchensStub(Dataset):
-    """
-    Stub for EPIC-KITCHENS features used in Stage-1 AR training.
-    Replace with real feature loading once you have TIM-extracted features.
-
-    Yields a single-frame sample:
-        I  : (3, img_size, img_size)
-        A  : (1, audio_T)
-        B  : (behavior_T, 3)
-        y  : int label
-        teacher_inputs: dict with dummy tensors
-    """
+    """Random-tensor fallback for EPIC-KITCHENS. Used when epic_root is not set."""
 
     def __init__(
         self,
@@ -79,8 +238,8 @@ class EPICKitchensStub(Dataset):
         B = torch.randn(self.behavior_T, 3)
         y = torch.randint(0, self.C, ()).long()
         teacher_inputs = {
-            "video_features": torch.randn(1, 512),
-            "audio_features": torch.randn(1, 512),
+            "video_features": torch.zeros(1, 2048),
+            "audio_features": torch.zeros(1, 2304),
             "labels":         y.unsqueeze(0),
         }
         return {"I": I, "A": A, "B": B, "y": y, "teacher_inputs": teacher_inputs}
@@ -108,13 +267,24 @@ class SequenceDatasetWrapper(Dataset):
         A_seq = torch.stack([f["A"] for f in frames])   # (T, 1, Ta)
         B_seq = torch.stack([f["B"] for f in frames])   # (T, Tb, 3)
         y     = frames[-1]["y"]
+
+        # Average TIM features across T frames so stage-3 teacher calls work
+        v_feat = torch.stack([f["teacher_inputs"]["video_features"] for f in frames]).mean(0)
+        a_feat = torch.stack([f["teacher_inputs"]["audio_features"] for f in frames]).mean(0)
+        teacher_inputs = {
+            "video_features": v_feat,
+            "audio_features": a_feat,
+            "labels":         y.unsqueeze(0),
+        }
+
         return {
-            "I_seq":  I_seq,
-            "A_seq":  A_seq,
-            "B_seq":  B_seq,
-            "y":      y,
-            "y_asl":  y,
-            "y_ba":   y,
+            "I_seq":          I_seq,
+            "A_seq":          A_seq,
+            "B_seq":          B_seq,
+            "y":              y,
+            "y_asl":          y,
+            "y_ba":           y,
+            "teacher_inputs": teacher_inputs,
         }
 
 
@@ -739,15 +909,94 @@ class AEAStub(Dataset):
 # ─────────────────────────────────────────────────────────────────────────────
 # DataLoader builders
 # ─────────────────────────────────────────────────────────────────────────────
-def build_epic_loader(batch_size: int = 8, **kwargs) -> DataLoader:
-    ds = EPICKitchensStub(**kwargs)
-    return DataLoader(ds, batch_size=batch_size, shuffle=True)
+def build_epic_loader(
+    epic_root: Optional[str] = None,
+    annot_dir: Optional[str] = None,
+    batch_size: int = 8,
+    split: str = "train",
+    img_size: int = 224,
+    audio_T: int = 128,
+    behavior_T: int = 16,
+    n_classes: int = 97,
+    n_samples: int = 1024,
+    visual_feat_dir: Optional[str] = None,
+    audio_feat_dir: Optional[str] = None,
+    feat_stride: int = 60,
+    **kwargs,
+) -> DataLoader:
+    """Build a single-frame EPIC-KITCHENS DataLoader; falls back to stub if root is unset."""
+    ds: Dataset
+    if epic_root and os.path.isdir(epic_root):
+        _annot = annot_dir or os.path.dirname(epic_root)
+        _audio_feat = os.path.join(audio_feat_dir, split) if audio_feat_dir and os.path.isdir(os.path.join(audio_feat_dir, split)) else audio_feat_dir
+        try:
+            ds = EPICKitchensDataset(
+                root=epic_root, annot_dir=_annot, split=split,
+                img_size=img_size, audio_T=audio_T,
+                behavior_T=behavior_T, n_classes=n_classes,
+                visual_feat_dir=visual_feat_dir,
+                audio_feat_dir=_audio_feat,
+                feat_stride=feat_stride,
+            )
+            print(f"[EPIC] {split}: {len(ds)} samples")
+        except Exception as e:
+            print(f"[WARN] EPICKitchensDataset failed ({e}), falling back to stub")
+            ds = EPICKitchensStub(
+                n_samples=n_samples, n_classes=n_classes,
+                img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+            )
+    else:
+        ds = EPICKitchensStub(
+            n_samples=n_samples, n_classes=n_classes,
+            img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+        )
+    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=4, pin_memory=True)
 
 
-def build_epic_seq_loader(batch_size: int = 4, T: int = 8, **kwargs) -> DataLoader:
-    base = EPICKitchensStub(**kwargs)
-    ds   = SequenceDatasetWrapper(base, T=T)
-    return DataLoader(ds, batch_size=batch_size, shuffle=True)
+def build_epic_seq_loader(
+    epic_root: Optional[str] = None,
+    annot_dir: Optional[str] = None,
+    batch_size: int = 4,
+    T: int = 8,
+    split: str = "train",
+    img_size: int = 224,
+    audio_T: int = 128,
+    behavior_T: int = 16,
+    n_classes: int = 97,
+    n_samples: int = 1024,
+    visual_feat_dir: Optional[str] = None,
+    audio_feat_dir: Optional[str] = None,
+    feat_stride: int = 60,
+    **kwargs,
+) -> DataLoader:
+    """Build a sequence EPIC-KITCHENS DataLoader; falls back to stub if root is unset."""
+    base: Dataset
+    if epic_root and os.path.isdir(epic_root):
+        _annot = annot_dir or os.path.dirname(epic_root)
+        _audio_feat = os.path.join(audio_feat_dir, split) if audio_feat_dir and os.path.isdir(os.path.join(audio_feat_dir, split)) else audio_feat_dir
+        try:
+            base = EPICKitchensDataset(
+                root=epic_root, annot_dir=_annot, split=split,
+                img_size=img_size, audio_T=audio_T,
+                behavior_T=behavior_T, n_classes=n_classes,
+                visual_feat_dir=visual_feat_dir,
+                audio_feat_dir=_audio_feat,
+                feat_stride=feat_stride,
+            )
+            print(f"[EPIC seq] {split}: {len(base)} segments")
+        except Exception as e:
+            print(f"[WARN] EPICKitchensDataset failed ({e}), falling back to stub")
+            base = EPICKitchensStub(
+                n_samples=n_samples * T, n_classes=n_classes,
+                img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+            )
+    else:
+        base = EPICKitchensStub(
+            n_samples=n_samples * T, n_classes=n_classes,
+            img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+        )
+    ds = SequenceDatasetWrapper(base, T=T)
+    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=4, pin_memory=True)
 
 
 def build_easycom_loader(

@@ -1,8 +1,12 @@
 """
 models/encoders.py
-Tiny vision / audio / behavior encoders for EgoAdapt student (phi).
-Fixed: removed deprecated torch.fft usage, corrected nn.Module forward signatures,
-       unified output key naming across all encoders.
+Vision / audio / behavior encoders for EgoAdapt student (phi).
+
+VisionEncoder follows the FasterNet architecture (Chen et al., FasterNet, CVPR 2023):
+  - 4 hierarchical stages with embedding / merging layers
+  - Each stage uses FasterNetBlock: PConv(3×3) → PWConv(expand) → BN → ReLU → PWConv(contract) + shortcut
+  - PConv (Partial Convolution) applies depthwise conv to 1/4 of channels; rest bypasses
+AudioEncoder and BehaviorEncoder are lightweight 1-D encoders unchanged from baseline.
 """
 
 import torch
@@ -11,40 +15,107 @@ import torch.nn.functional as F
 
 
 # ─────────────────────────────────────────────
-# Vision Encoder  (lightweight 2-D conv stack)
+# FasterNet building blocks
 # ─────────────────────────────────────────────
+
+class PartialConv2d(nn.Module):
+    """
+    PConv: depthwise 3×3 conv applied to the first (channels // n_div) channels;
+    remaining channels pass through unchanged (zero-copy slice).
+    """
+
+    def __init__(self, channels: int, kernel_size: int = 3, stride: int = 1,
+                 padding: int = 1, n_div: int = 4):
+        super().__init__()
+        self.n_partial = channels // n_div
+        self.conv = nn.Conv2d(
+            self.n_partial, self.n_partial,
+            kernel_size, stride, padding,
+            groups=self.n_partial, bias=False,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x1, x2 = x[:, :self.n_partial], x[:, self.n_partial:]
+        return torch.cat([self.conv(x1), x2], dim=1)
+
+
+class FasterNetBlock(nn.Module):
+    """
+    FasterNet block:  PConv(3×3) → PWConv(1×1, expand) → BN → ReLU
+                      → PWConv(1×1, contract) + shortcut connection.
+    """
+
+    def __init__(self, channels: int, expand: int = 4):
+        super().__init__()
+        expanded = channels * expand
+        self.pconv  = PartialConv2d(channels, kernel_size=3, padding=1)
+        self.pw_exp = nn.Conv2d(channels, expanded, 1, bias=False)
+        self.bn     = nn.BatchNorm2d(expanded)
+        self.pw_prj = nn.Conv2d(expanded, channels, 1, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.pw_prj(F.relu(self.bn(self.pw_exp(self.pconv(x))), inplace=True))
+        return x + h
+
+
+# ─────────────────────────────────────────────
+# Vision Encoder  (FasterNet hierarchy)
+# ─────────────────────────────────────────────
+
 class VisionEncoder(nn.Module):
     """
-    Encodes a single RGB frame (or short clip mean-pooled externally).
+    FasterNet-inspired 4-stage hierarchical encoder.
     Input : (B, C, H, W)  – default C=3, H=W=224
     Output: (B, d)
+
+    Stage layout (for 224×224 input):
+      Embed  : Conv2d(4×4, s=4) → 56×56, C=32
+      Stage1 : merge(2×2, s=2) → 28×28, C=64  ; 2 FasterNet blocks
+      Stage2 : merge(2×2, s=2) → 14×14, C=128 ; 2 FasterNet blocks
+      Stage3 : merge(2×2, s=2) → 7×7,   C=256 ; 1 FasterNet block
+      Pool + project → d
     """
 
     def __init__(self, in_channels: int = 3, d: int = 256):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(in_channels, 32, 3, stride=2, padding=1),   # 112
+        self.embed = nn.Sequential(
+            nn.Conv2d(in_channels, 32, kernel_size=4, stride=4, bias=False),
             nn.BatchNorm2d(32),
             nn.ReLU(inplace=True),
-            nn.Conv2d(32, 64, 3, stride=2, padding=1),            # 56
-            nn.BatchNorm2d(64),
-            nn.ReLU(inplace=True),
-            nn.Conv2d(64, 128, 3, stride=2, padding=1),           # 28
-            nn.BatchNorm2d(128),
-            nn.ReLU(inplace=True),
-            nn.AdaptiveAvgPool2d(4),                               # → 4×4
+            FasterNetBlock(32),
         )
-        self.proj = nn.Linear(128 * 4 * 4, d)
+        self.stage1 = nn.Sequential(
+            nn.Conv2d(32, 64, kernel_size=2, stride=2, bias=False),
+            nn.BatchNorm2d(64),
+            FasterNetBlock(64),
+            FasterNetBlock(64),
+        )
+        self.stage2 = nn.Sequential(
+            nn.Conv2d(64, 128, kernel_size=2, stride=2, bias=False),
+            nn.BatchNorm2d(128),
+            FasterNetBlock(128),
+            FasterNetBlock(128),
+        )
+        self.stage3 = nn.Sequential(
+            nn.Conv2d(128, 256, kernel_size=2, stride=2, bias=False),
+            nn.BatchNorm2d(256),
+            FasterNetBlock(256),
+        )
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.proj = nn.Linear(256, d)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        feat = self.net(x)                    # (B, 128, 4, 4)
-        feat = feat.flatten(1)               # (B, 2048)
-        return self.proj(feat)               # (B, d)
+        x = self.embed(x)
+        x = self.stage1(x)
+        x = self.stage2(x)
+        x = self.stage3(x)
+        return self.proj(self.pool(x).flatten(1))   # (B, d)
 
 
 # ─────────────────────────────────────────────
 # Audio Encoder  (1-D conv on log-mel or raw)
 # ─────────────────────────────────────────────
+
 class AudioEncoder(nn.Module):
     """
     Encodes an audio waveform / spectrogram strip.
@@ -77,6 +148,7 @@ class AudioEncoder(nn.Module):
 # ─────────────────────────────────────────────
 # Behavior / Gaze Encoder  (MLP on direction vectors)
 # ─────────────────────────────────────────────
+
 class BehaviorEncoder(nn.Module):
     """
     Encodes head-pose / gaze unit-vectors (EasyCom / AEA style).
@@ -87,7 +159,7 @@ class BehaviorEncoder(nn.Module):
     def __init__(self, in_dim: int = 3, T: int = 16, d: int = 256):
         super().__init__()
         self.temporal_proj = nn.Linear(in_dim, d)
-        self.pool = nn.AdaptiveAvgPool1d(1)   # collapse T → 1
+        self.pool = nn.AdaptiveAvgPool1d(1)
         self.mlp = nn.Sequential(
             nn.Linear(d, d),
             nn.ReLU(inplace=True),

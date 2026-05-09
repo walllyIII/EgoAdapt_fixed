@@ -41,8 +41,9 @@ def train_step_joint(
     optimizer.zero_grad()
 
     # ── Forward phi over sequence ──
-    z_seq_list    = []
-    logits_list   = []
+    z_seq_list  = []
+    logits_list = []
+    z_v_list, z_a_list, z_b_list = [], [], []
 
     for t in range(T):
         I_t = batch_seq["I_seq"][:, t].to(device)
@@ -51,6 +52,9 @@ def train_step_joint(
         out_t = model_phi(I_t, A_t, B_t)
         z_seq_list.append(out_t["z_phi"])
         logits_list.append(out_t["logits"])
+        z_v_list.append(out_t["z_v"])
+        z_a_list.append(out_t["z_a"])
+        z_b_list.append(out_t["z_b"])
 
     z_seq_tensor  = torch.stack(z_seq_list,  dim=1)  # (B, T, d)
     logits_tensor = torch.stack(logits_list, dim=1)  # (B, T, C)
@@ -74,7 +78,13 @@ def train_step_joint(
     )
 
     # ── L_pi: policy over collected features ──
-    pi_out = model_pi(z_seq_tensor.detach(), tau=tau)
+    if task in ("asl", "ba"):
+        z_v_t = torch.stack(z_v_list, dim=1).detach()
+        z_a_t = torch.stack(z_a_list, dim=1).detach()
+        z_b_t = torch.stack(z_b_list, dim=1).detach()
+        pi_out = model_pi(z_v_t, z_a_t, z_b_t, tau=tau, task=task)
+    else:
+        pi_out = model_pi(z_seq_tensor.detach(), tau=tau)
     masks  = pi_out["masks"]
 
     # Get task logits from policy output

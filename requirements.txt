@@ -1,0 +1,20 @@
+# ── PyTorch (RTX 5090 / sm_120 requires cu128 build) ──────────────────────
+# Install with: pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cu128
+torch>=2.7.0
+torchvision
+torchaudio
+
+# ── Numerics / data ────────────────────────────────────────────────────────
+numpy
+pandas
+h5py
+soundfile          # data/add_videos_to_hdf5.py, build_epic_audio_hdf5.py
+
+# ── Config / utilities ────────────────────────────────────────────────────
+PyYAML             # utils/config.py
+tqdm               # data/build_epic_audio_hdf5.py, make_npyfiles_mmap.py
+
+# ── Dev / linting ─────────────────────────────────────────────────────────
+black
+isort
+pytest

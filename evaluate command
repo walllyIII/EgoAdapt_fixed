@@ -1,0 +1,19 @@
+  Usage once training finishes:
+
+  # After Stage 1 only (phi trained, policy is random)
+  python evaluate.py --cfg configs/default.yaml \
+      --ckpt_phi checkpoints/stage1_final.pt \
+      --task ar
+
+  # After Stage 2 (phi + policy trained)
+  python evaluate.py --cfg configs/default.yaml \
+      --ckpt_phi   checkpoints/stage1_final.pt \
+      --ckpt_pi_ar checkpoints/stage2_final.pt \
+      --task ar
+
+  # All tasks
+  python evaluate.py --cfg configs/default.yaml \
+      --ckpt_phi   checkpoints/stage1_final.pt \
+      --ckpt_pi_ar checkpoints/stage2_final.pt \
+      --ckpt_pi_ab checkpoints/stage2_final.pt \
+      --task all

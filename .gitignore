@@ -1,0 +1,5 @@
+.claude/
+.idea/
+.venv/
+.venv_aria/
+.venv_windows/

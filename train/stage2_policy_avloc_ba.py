@@ -25,8 +25,12 @@ def train_step_policy_avloc_ba(
     """
     Stage-2 ASL/BA policy training step.
 
-    batch_seq keys same as stage2_policy_ar, plus:
-        "y_asl" / "y_ba" : (B,)  task-specific labels
+    batch_seq keys:
+        "I_seq"  : (B, T, 3, H, W)
+        "A_seq"  : (B, T, C_a, T_a)
+        "B_seq"  : (B, T, T_b, D_b)
+        "y_asl"  : (B,)  ASL labels
+        "y_ba"   : (B,)  BA labels
     """
     pi_ab.train()
     phi.eval()
@@ -34,20 +38,23 @@ def train_step_policy_avloc_ba(
     B, T = batch_seq["I_seq"].shape[:2]
     label_key = "y_asl" if task == "asl" else "y_ba"
 
-    # Collect phi features
-    z_seq = []
+    z_v_list, z_a_list, z_b_list = [], [], []
     with torch.no_grad():
         for t in range(T):
             I_t = batch_seq["I_seq"][:, t].to(device)
             A_t = batch_seq["A_seq"][:, t].to(device)
             B_t = batch_seq["B_seq"][:, t].to(device)
-            out  = phi(I_t, A_t, B_t)
-            z_seq.append(out["z_phi"])
+            out = phi(I_t, A_t, B_t)
+            z_v_list.append(out["z_v"])
+            z_a_list.append(out["z_a"])
+            z_b_list.append(out["z_b"])
 
-    z_seq_tensor = torch.stack(z_seq, dim=1)   # (B, T, d)
+    z_v = torch.stack(z_v_list, dim=1)   # (B, T, d)
+    z_a = torch.stack(z_a_list, dim=1)
+    z_b = torch.stack(z_b_list, dim=1)
 
     optimizer.zero_grad()
-    pi_out      = pi_ab(z_seq_tensor, tau=tau, task=task)
+    pi_out      = pi_ab(z_v, z_a, z_b, tau=tau, task=task)
     masks       = pi_out["masks"]
     task_logits = pi_out["task_logits"]
 

@@ -13,15 +13,15 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.models.policy_pi_ar import PolicyNetAR
-from egoadapt.models.policy_pi_avloc_ba import PolicyNetASL_BA
-from egoadapt.utils.config import load_config
-from egoadapt.utils.ckpt import load_checkpoint
-from egoadapt.data.datasets import (
-    EPICKitchensStub,
-    SequenceDatasetWrapper,
-    EasyComStub,
+from models.fusion import CrossModalStudentPhi
+from models.policy_pi_ar import PolicyNetAR
+from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from utils.config import load_config
+from utils.ckpt import load_checkpoint
+from data.datasets import (
+    build_epic_seq_loader,
+    build_easycom_loader,
+    build_aea_loader,
 )
 
 
@@ -139,37 +139,47 @@ def print_results(task: str, results: dict):
 # ─────────────────────────────────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser(description="EgoAdapt Evaluation")
-    parser.add_argument("--cfg",  default="configs/debug.yaml")
-    parser.add_argument("--ckpt", default=None, help="Checkpoint path")
+    parser.add_argument("--cfg",  default="configs/default.yaml")
     parser.add_argument(
         "--task",
-        default="all",
+        default="ar",
         choices=["ar", "asl", "ba", "all"],
         help="Which task(s) to evaluate",
     )
     parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument("--tau",        type=float, default=0.1,
                         help="Gumbel temperature at inference (lower = harder masks)")
+    # Separate checkpoint args — each stage saves a different model
+    parser.add_argument("--ckpt_phi",    default=None,
+                        help="φ checkpoint (stage1_final.pt or stage3_final.pt)")
+    parser.add_argument("--ckpt_pi_ar",  default=None,
+                        help="π_AR checkpoint (stage2_final.pt or stage3_final.pt)")
+    parser.add_argument("--ckpt_pi_ab",  default=None,
+                        help="π_ASL/BA checkpoint (stage2_final.pt)")
     args = parser.parse_args()
 
     cfg    = load_config(args.cfg)
     device = cfg.train.device
-    d      = cfg.model.d
-    T      = cfg.data.sequence_T
+    d      = int(cfg.model.d)
+    T      = int(cfg.data.sequence_T)
 
-    print(f"\nEgoAdapt Evaluation")
-    print(f"  config : {args.cfg}")
-    print(f"  ckpt   : {args.ckpt or 'none (random weights)'}")
-    print(f"  task   : {args.task}")
-    print(f"  device : {device}")
+    print(f"\n{'═'*60}")
+    print(f"  EgoAdapt Evaluation")
+    print(f"{'═'*60}")
+    print(f"  config     : {args.cfg}")
+    print(f"  ckpt_phi   : {args.ckpt_phi   or 'none (random weights)'}")
+    print(f"  ckpt_pi_ar : {args.ckpt_pi_ar or 'none (random weights)'}")
+    print(f"  ckpt_pi_ab : {args.ckpt_pi_ab or 'none (random weights)'}")
+    print(f"  task       : {args.task}")
+    print(f"  device     : {device}")
 
     # ── Build models ─────────────────────────────────────────────────────────
     phi = CrossModalStudentPhi(
-        n_classes=cfg.model.n_classes_ar,
+        n_classes=int(cfg.model.n_classes_ar),
         d=d,
-        audio_channels=cfg.model.audio_channels,
-        behavior_dim=cfg.model.behavior_dim,
-        behavior_T=cfg.model.behavior_T,
+        audio_channels=int(cfg.model.audio_channels),
+        behavior_dim=int(cfg.model.behavior_dim),
+        behavior_T=int(cfg.model.behavior_T),
     ).to(device)
 
     pi_ar = PolicyNetAR(d_feat=d, n_modalities=3).to(device)
@@ -177,60 +187,69 @@ def main():
     pi_ab = PolicyNetASL_BA(
         d_feat=d,
         n_modalities=3,
-        n_classes_asl=cfg.model.n_classes_asl,
-        n_classes_ba=cfg.model.n_classes_ba,
+        n_classes_asl=int(cfg.model.n_classes_asl),
+        n_classes_ba=int(cfg.model.n_classes_ba),
     ).to(device)
 
-    # ── Load checkpoint ───────────────────────────────────────────────────────
-    if args.ckpt:
-        load_checkpoint(args.ckpt, phi,   device=device, strict=False)
-        load_checkpoint(args.ckpt, pi_ar, device=device, strict=False)
-        load_checkpoint(args.ckpt, pi_ab, device=device, strict=False)
+    # ── Load checkpoints ─────────────────────────────────────────────────────
+    if args.ckpt_phi:
+        load_checkpoint(args.ckpt_phi,   phi,   device=device, strict=False)
+    if args.ckpt_pi_ar:
+        load_checkpoint(args.ckpt_pi_ar, pi_ar, device=device, strict=False)
+    if args.ckpt_pi_ab:
+        load_checkpoint(args.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
-    # ── Build eval data loaders ───────────────────────────────────────────────
-    n_eval  = 32
-    img_sz  = cfg.data.img_size
-    audio_T = cfg.data.audio_T
-
-    epic_seq_ds = SequenceDatasetWrapper(
-        EPICKitchensStub(
-            n_samples=n_eval * T,
-            n_classes=cfg.model.n_classes_ar,
-            img_size=img_sz,
-            audio_T=audio_T,
-        ),
-        T=T,
-    )
-    epic_loader = DataLoader(epic_seq_ds, batch_size=args.batch_size)
-
-    easycom_ds     = EasyComStub(
-        n_samples=n_eval,
-        n_classes_asl=cfg.model.n_classes_asl,
-        T=T,
-        img_size=img_sz,
-    )
-    easycom_loader = DataLoader(easycom_ds, batch_size=args.batch_size)
-
-    # ── Run evaluation ────────────────────────────────────────────────────────
+    # ── Build eval data loaders (real data, val split) ────────────────────────
     run_ar  = args.task in ("ar",  "all")
     run_asl = args.task in ("asl", "all")
     run_ba  = args.task in ("ba",  "all")
 
     if run_ar:
+        epic_loader = build_epic_seq_loader(
+            epic_root=getattr(cfg.data, "epic_root", None),
+            annot_dir=getattr(cfg.data, "epic_annot_dir", None),
+            batch_size=args.batch_size,
+            T=T,
+            split="val",
+            img_size=int(cfg.data.img_size),
+            audio_T=int(cfg.data.audio_T),
+            behavior_T=int(cfg.model.behavior_T),
+            n_classes=int(cfg.model.n_classes_ar),
+        )
         res = evaluate_ar(phi, pi_ar, epic_loader, device, tau=args.tau)
         print_results("action recognition (AR)", res)
 
     if run_asl:
+        easycom_loader = build_easycom_loader(
+            easycom_root=getattr(cfg.data, "easycom_root", None),
+            batch_size=args.batch_size,
+            T=T,
+            img_size=int(cfg.data.img_size),
+            audio_T=int(cfg.data.audio_T),
+            behavior_T=int(cfg.model.behavior_T),
+            n_classes_asl=int(cfg.model.n_classes_asl),
+            split="val",
+        )
         res = evaluate_task(phi, pi_ab, easycom_loader, device, task="asl", tau=args.tau)
         print_results("active speaker localization (ASL)", res)
 
     if run_ba:
-        res = evaluate_task(phi, pi_ab, easycom_loader, device, task="ba", tau=args.tau)
+        aea_loader = build_aea_loader(
+            aea_root=getattr(cfg.data, "aea_root", None),
+            batch_size=args.batch_size,
+            T=T,
+            img_size=int(cfg.data.img_size),
+            audio_T=int(cfg.data.audio_T),
+            behavior_T=int(cfg.model.behavior_T),
+            n_classes_ba=int(cfg.model.n_classes_ba),
+            split="val",
+        )
+        res = evaluate_task(phi, pi_ab, aea_loader, device, task="ba", tau=args.tau)
         print_results("behavior anticipation (BA)", res)
 
-    print(f"\n{'═'*50}")
+    print(f"\n{'═'*60}")
     print("  Evaluation complete.")
-    print(f"{'═'*50}\n")
+    print(f"{'═'*60}\n")
 
 
 if __name__ == "__main__":

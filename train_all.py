@@ -27,36 +27,35 @@ import torch
 from torch.utils.data import DataLoader
 
 # ── Models ────────────────────────────────────────────────────────────────────
-from egoadapt.models.fusion import CrossModalStudentPhi
-from egoadapt.models.policy_pi_ar import PolicyNetAR
-from egoadapt.models.policy_pi_avloc_ba import PolicyNetASL_BA
-from egoadapt.models.teachers.tim_teacher import TIMTeacher
-from egoadapt.models.teachers.swl_teacher_lite import SWLTeacherLite
+from models.fusion import CrossModalStudentPhi
+from models.policy_pi_ar import PolicyNetAR
+from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from models.teachers.tim_teacher import TIMTeacher
+from models.teachers.swl_teacher_lite import SWLTeacherLite
 
 # ── Train steps ───────────────────────────────────────────────────────────────
-from egoadapt.train.stage1_cfd import train_step as s1_step
-from egoadapt.train.stage2_policy_ar import train_step_policy_ar
-from egoadapt.train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
-from egoadapt.train.stage3_joint import train_step_joint
+from train.stage1_cfd import train_step as s1_step
+from train.stage2_policy_ar import train_step_policy_ar
+from train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
+from train.stage3_joint import train_step_joint
 
 # ── Losses ────────────────────────────────────────────────────────────────────
-from egoadapt.losses.distillation import CFDLossWeights
+from losses.distillation import CFDLossWeights
 
 # ── Data ──────────────────────────────────────────────────────────────────────
-from egoadapt.data.datasets import (
-    EPICKitchensStub,
-    SequenceDatasetWrapper,
+from data.datasets import (
     build_epic_loader,
+    build_epic_seq_loader,
     build_easycom_loader,
     build_aea_loader,
 )
 
 # ── Utils ─────────────────────────────────────────────────────────────────────
-from egoadapt.utils.config import parse_args_and_config
-from egoadapt.utils.logger import TrainLogger
-from egoadapt.utils.schedulers import anneal_tau
-from egoadapt.utils.optim import build_adamw, build_joint_optimizer
-from egoadapt.utils.ckpt import save_checkpoint, resume_or_init
+from utils.config import parse_args_and_config
+from utils.logger import TrainLogger
+from utils.schedulers import anneal_tau
+from utils.optim import build_adamw, build_joint_optimizer
+from utils.ckpt import save_checkpoint, resume_or_init
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -84,11 +83,17 @@ def run_stage1(cfg, phi, teacher, device, logger):
 
     # ── Data ─────────────────────────────────────────────────────────────────
     loader = build_epic_loader(
+        epic_root=getattr(cfg.data, "epic_root", None),
+        annot_dir=getattr(cfg.data, "epic_annot_dir", None),
         batch_size=s1.batch_size,
-        n_samples=s1.batch_size * 200,
-        n_classes=cfg.model.n_classes_ar,
+        split="train",
         img_size=cfg.data.img_size,
         audio_T=cfg.data.audio_T,
+        n_classes=cfg.model.n_classes_ar,
+        n_samples=s1.batch_size * 200,
+        visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
+        audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
+        feat_stride=int(getattr(cfg.data, "epic_feat_stride", 60)),
     )
     opt = build_adamw(phi, lr=float(s1.lr), weight_decay=float(s1.weight_decay))
 
@@ -126,14 +131,20 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
     lambdas = list(cfg.loss.lambdas)
 
     # ── AR loader ─────────────────────────────────────────────────────────────
-    base_epic = EPICKitchensStub(
-        n_samples=s2.batch_size * int(cfg.data.sequence_T) * 100,
-        n_classes=cfg.model.n_classes_ar,
+    loader_ar = build_epic_seq_loader(
+        epic_root=getattr(cfg.data, "epic_root", None),
+        annot_dir=getattr(cfg.data, "epic_annot_dir", None),
+        batch_size=s2.batch_size,
+        T=int(cfg.data.sequence_T),
+        split="train",
         img_size=cfg.data.img_size,
         audio_T=cfg.data.audio_T,
+        n_classes=cfg.model.n_classes_ar,
+        n_samples=s2.batch_size * int(cfg.data.sequence_T) * 100,
+        visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
+        audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
+        feat_stride=int(getattr(cfg.data, "epic_feat_stride", 60)),
     )
-    seq_ds_ar  = SequenceDatasetWrapper(base_epic, T=int(cfg.data.sequence_T))
-    loader_ar  = DataLoader(seq_ds_ar,  batch_size=s2.batch_size, shuffle=True)
 
     # ── ASL loader (EasyCom) ──────────────────────────────────────────────────
     loader_asl = build_easycom_loader(
@@ -184,7 +195,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
                 gamma_miscls=float(cfg.loss.gamma_miscls),
                 tau=tau, optimizer=opt_ar, device=device,
             )
-            logger.log(1, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
+            logger.log(2, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
             global_step += 1
 
         # ── ASL ───────────────────────────────────────────────────────────────
@@ -196,6 +207,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
                 tau=tau, optimizer=opt_ab, device=device,
             )
             logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
+            global_step += 1
 
         # ── BA ────────────────────────────────────────────────────────────────
         for batch_seq in loader_ba:
@@ -206,6 +218,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
                 tau=tau, optimizer=opt_ab, device=device,
             )
             logger.log(2, epoch, global_step, {f"ba_{k}": v for k, v in losses.items()})
+            global_step += 1
 
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0:
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage2_e{epoch+1:03d}.pt"), pi_ar, opt_ar, global_step, epoch + 1)
@@ -217,19 +230,25 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
 # ─────────────────────────────────────────────────────────────────────────────
 # ── STAGE 3 ───────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
-def run_stage3(cfg, phi, pi_ar, device, logger):
+def run_stage3(cfg, phi, pi_ar, teacher, device, logger):
     s3 = cfg.train.stage3
     lambdas = list(cfg.loss.lambdas)
     cfd_w   = CFDLossWeights(alpha=float(cfg.loss.alpha), beta=float(cfg.loss.beta), T=float(cfg.loss.T))
 
-    base_epic = EPICKitchensStub(
-        n_samples=s3.batch_size * int(cfg.data.sequence_T) * 100,
-        n_classes=cfg.model.n_classes_ar,
+    loader = build_epic_seq_loader(
+        epic_root=getattr(cfg.data, "epic_root", None),
+        annot_dir=getattr(cfg.data, "epic_annot_dir", None),
+        batch_size=s3.batch_size,
+        T=int(cfg.data.sequence_T),
+        split="train",
         img_size=cfg.data.img_size,
         audio_T=cfg.data.audio_T,
+        n_classes=cfg.model.n_classes_ar,
+        n_samples=s3.batch_size * int(cfg.data.sequence_T) * 100,
+        visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
+        audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
+        feat_stride=int(getattr(cfg.data, "epic_feat_stride", 60)),
     )
-    seq_ds  = SequenceDatasetWrapper(base_epic, T=int(cfg.data.sequence_T))
-    loader  = DataLoader(seq_ds, batch_size=s3.batch_size, shuffle=True)
     opt     = build_joint_optimizer(
         phi, pi_ar,
         lr_phi=float(s3.lr_phi), lr_pi=float(s3.lr_pi),
@@ -238,6 +257,8 @@ def run_stage3(cfg, phi, pi_ar, device, logger):
 
     n_total     = total_steps(loader, int(s3.epochs))
     global_step = 0
+    T_seq       = int(cfg.data.sequence_T)
+    n_classes   = int(cfg.model.n_classes_ar)
 
     print(f"\n{'═'*60}")
     print(f"  STAGE 3 — Joint Finetuning (phi + pi_ar)")
@@ -248,7 +269,16 @@ def run_stage3(cfg, phi, pi_ar, device, logger):
         for batch_seq in loader:
             B_actual = batch_seq["I_seq"].shape[0]
             T_actual = batch_seq["I_seq"].shape[1]
-            teacher_logits_seq = torch.randn(B_actual, T_actual, cfg.model.n_classes_ar)
+
+            # Call TIM teacher once per batch using the averaged features from the
+            # sequence (already averaged across T frames by SequenceDatasetWrapper).
+            with torch.no_grad():
+                t_out = teacher(batch_seq.get("teacher_inputs"))
+                # Expand (B, C) → (B, T, C) so train_step_joint receives per-frame logits
+                t_logits = t_out["logits"].to(device)               # (B, C)
+                teacher_logits_seq = t_logits.unsqueeze(1).expand(
+                    B_actual, T_actual, n_classes
+                ).contiguous()
 
             tau = anneal_tau(global_step, n_total, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
             losses = train_step_joint(
@@ -314,7 +344,7 @@ def main():
     ).to(device)
 
     if known.ckpt_phi:
-        from egoadapt.utils.ckpt import load_checkpoint
+        from utils.ckpt import load_checkpoint
         load_checkpoint(known.ckpt_phi, phi, device=device, strict=False)
 
     pi_ar = PolicyNetAR(d_feat=d, n_modalities=3).to(device)
@@ -327,7 +357,7 @@ def main():
     # ── Teachers ─────────────────────────────────────────────────────────────
     teacher = TIMTeacher(
         cfg={"num_classes": int(cfg.model.n_classes_ar)},
-        ckpt_path=None,   # replace with real TIM ckpt when available
+        ckpt_path="external/TIM/checkpoints/epic_100_epic_sounds.pth.tar",
         device=device,
     )
 
@@ -339,7 +369,7 @@ def main():
         run_stage2(cfg, phi, pi_ar, pi_ab, device, logger)
 
     if known.start_stage <= 3:
-        run_stage3(cfg, phi, pi_ar, device, logger)
+        run_stage3(cfg, phi, pi_ar, teacher, device, logger)
 
     logger.close()
 
