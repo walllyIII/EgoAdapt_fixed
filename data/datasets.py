@@ -950,7 +950,7 @@ def build_epic_loader(
             n_samples=n_samples, n_classes=n_classes,
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
         )
-    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=4, pin_memory=True)
+    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=2, pin_memory=True)
 
 
 def build_epic_seq_loader(
@@ -967,6 +967,7 @@ def build_epic_seq_loader(
     visual_feat_dir: Optional[str] = None,
     audio_feat_dir: Optional[str] = None,
     feat_stride: int = 60,
+    num_workers: int = 2,
     **kwargs,
 ) -> DataLoader:
     """Build a sequence EPIC-KITCHENS DataLoader; falls back to stub if root is unset."""
@@ -996,7 +997,8 @@ def build_epic_seq_loader(
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
         )
     ds = SequenceDatasetWrapper(base, T=T)
-    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=4, pin_memory=True)
+    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"),
+                      num_workers=num_workers, pin_memory=False)
 
 
 def build_easycom_loader(

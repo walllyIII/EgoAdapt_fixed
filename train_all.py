@@ -144,6 +144,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
         visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
         audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
         feat_stride=int(getattr(cfg.data, "epic_feat_stride", 60)),
+        num_workers=int(getattr(cfg.data, "num_workers", 2)),
     )
 
     # ── ASL loader (EasyCom) ──────────────────────────────────────────────────

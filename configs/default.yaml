@@ -68,6 +68,7 @@ data:
   epic_visual_feat_dir: /mnt/t7/EPIC-KITCHENS_Dataset/epic_visual_features           # merged OmniVore+VideoMAE .npy per video, D=2048
   epic_audio_feat_dir:  /mnt/t7/EPIC-KITCHENS_Dataset/epic_audio_features          # AuditorySlowFast .npy per video, D=2304
   epic_feat_stride: 60         # video FPS (EPIC-KITCHENS = 60fps → 1 feature per second)
+  num_workers: 2               # DataLoader workers; reduce to 0 if OOM-killed
 
 # ── Checkpointing ──────────────────────────────────────────────────────────
 ckpt:

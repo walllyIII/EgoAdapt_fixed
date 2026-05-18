@@ -192,25 +192,38 @@ class TIMTeacher(nn.Module):
             B = next(iter(teacher_inputs.values())).shape[0]
             return {"logits": torch.randn(B, self.num_classes)}
 
-        # Ensure (B, num_feats, D)
-        if v.dim() == 2:
-            v = v.unsqueeze(1)
-        if a.dim() == 2:
-            a = a.unsqueeze(1)
+        # Normalise v and a to (B, 1, D) — TIM's feature_encoding is built with
+        # num_feats=1, so it expects exactly one feature vector per modality.
+        # Audio npy files may be (N, T, D) e.g. AuditorySlowFast T=3; we mean-pool.
+        def _to_B1D(t: torch.Tensor) -> torch.Tensor:
+            if t.dim() == 2:          # (B, D)
+                return t.unsqueeze(1)
+            if t.dim() > 3:           # (B, ..., D) — flatten inner dims
+                t = t.reshape(t.shape[0], -1, t.shape[-1])
+            if t.shape[1] != 1:       # (B, T, D) with T>1 — mean-pool to (B, 1, D)
+                t = t.mean(dim=1, keepdim=True)
+            return t                  # already (B, 1, D)
 
-        B, T_v, D_v = v.shape
-        T_a, D_a = a.shape[1], a.shape[2]
+        v = _to_B1D(v)
+        a = _to_B1D(a)
+
+        B, T_v, D_v = v.shape        # T_v == 1
+        T_a, D_a = a.shape[1], a.shape[-1]  # T_a == 1
         device = next(self._model.parameters()).device
         v = v.to(device)
         a = a.to(device)
 
-        # Pad feature dims to match TIM's expected input dims
+        # Align feature dims to TIM's expected input dims (pad or truncate)
         vis_dim = self._model.visual_input_dim
         aud_dim = self._model.audio_input_dim
         if D_v < vis_dim:
             v = torch.nn.functional.pad(v, (0, vis_dim - D_v))
+        elif D_v > vis_dim:
+            v = v[..., :vis_dim]
         if D_a < aud_dim:
             a = torch.nn.functional.pad(a, (0, aud_dim - D_a))
+        elif D_a > aud_dim:
+            a = a[..., :aud_dim]
 
         # Step 1: build time encodings
         # AudioVisual encoding layout: [vis_feats | aud_feats | queries]
