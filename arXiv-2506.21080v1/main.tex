@@ -1,0 +1,2331 @@
+\PassOptionsToPackage{dvipsnames,table}{xcolor}
+% ICCV 2025 Paper Template
+
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+%%%%%%%%% PAPER TYPE  - PLEASE UPDATE FOR FINAL VERSION
+% \usepackage{iccv}              % To produce the CAMERA-READY version
+% \usepackage[review]{iccv}      % To produce the REVIEW version
+\usepackage[pagenumbers]{iccv} % To force page numbers, e.g. for an arXiv version
+
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{subcaption}
+
+\usepackage{tabu}
+\usepackage{tikz}
+
+\newcommand\blfootnote[1]{%
+  \begingroup
+  \renewcommand\thefootnote{}\footnote{#1}%
+  \addtocounter{footnote}{-1}%
+  \endgroup
+}
+
+\usepackage{bm}
+
+% \usepackage{xcolor}
+\usepackage[table]{xcolor}
+\usepackage{bbding}
+\usepackage{pifont}
+\usepackage{wasysym}
+\usepackage{amssymb}
+\definecolor{cvprblue}{rgb}
+{0.21,0.49,0.74}
+\definecolor{iccvblue}{rgb}{0.21,0.49,0.74}
+\definecolor{deepskyblue}{rgb}{0.0, 0.75, 1.0}
+\usepackage[pagebackref,breaklinks,colorlinks,allcolors=deepskyblue]{hyperref}
+
+
+% \usepackage[pagebackref,breaklinks,colorlinks,allcolors=iccvblue]{hyperref}
+
+\newcommand*\colourcheck[1]{%
+  \expandafter\newcommand\csname #1check\endcsname{\textcolor{#1}{\ding{52}}}%
+}
+\colourcheck{blue}
+\colourcheck{green}
+\colourcheck{red}
+
+\usepackage{multirow}
+
+% \usepackage{subcaption}
+
+\newcommand{\customdottedline}{\multicolumn{11}{}{\dotfill} \\}
+
+\usepackage{arydshln}
+
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+
+\setlength\dashlinedash{0.2pt}
+\setlength\dashlinegap{1.5pt}
+\setlength\arrayrulewidth{0.3pt} 
+
+
+% \usepackage{multirow}
+
+% \usepackage{graphicx}
+
+\definecolor{FFABA8}{HTML}{e3ebfc}
+\colorlet{Light}{FFABA8}
+\newcommand{\CC}[1]{\cellcolor{Light}}
+
+\definecolor{mygray}{gray}{0.6}
+
+\newcommand{\mbf}[1]{\mathbf{#1}}
+\newcommand{\mc}[1]{\mathcal{#1}}
+\newcommand{\mb}[1]{\mathbb{#1}}
+\newcommand{\x}{\mathbf{x}}
+\newcommand{\s}{\mathbf{s}}
+\newcommand{\y}{\mathbf{y}}
+\newcommand{\z}{\mathbf{z}}
+\newcommand{\f}{\mathbf{f}}
+\newcommand{\exit}{\mathbf{g}}
+% \newcommand{\policy}{\mathbf{\pi}}
+\newcommand{\CE}{\operatorname{CE}}
+\newcommand{\cmark}{\ding{51}}%
+\newcommand{\xmark}{\ding{55}}%
+
+\definecolor{demphcolor}{RGB}{144,144,144}
+\newcommand{\demph}[1]{\textcolor{demphcolor}{#1}}
+
+\definecolor{color1}{HTML}{7735bd}
+\definecolor{color2}{HTML}{398cb3}
+\definecolor{color3}{HTML}{18a370}
+
+\definecolor{nicegreen}{rgb}{0.1, 0.6, 0.2}
+\newcommand\RG[1]{\textcolor{nicegreen}{#1}}
+\newcommand{\RGnote}[1]{{\color{nicegreen}{\bf RG: }#1}}
+
+% Import additional packages in the preamble file, before hyperref
+\input{preamble}
+
+% It is strongly recommended to use hyperref, especially for the review version.
+% hyperref with option pagebackref eases the reviewers' job.
+% Please disable hyperref *only* if you encounter grave issues, 
+% e.g. with the file validation for the camera-ready version.
+%
+% If you comment hyperref and then uncomment it, you should delete *.aux before re-running LaTeX.
+% (Or just hit 'q' on the first LaTeX run, let it finish, and you should be clear).
+
+
+%%%%%%%%% PAPER ID  - PLEASE UPDATE
+\def\paperID{13191} % *** Enter the Paper ID here
+\def\confName{ICCV}
+\def\confYear{2025}
+
+
+\newcommand{\customsubsection}[1]{%
+  \par
+  \pagebreak[2]%
+  \refstepcounter{subsection}%
+    \everypar={%
+      {\setbox0=\lastbox}% Remove the indentation
+      \addcontentsline{toc}{subsection}{%
+        {\protect\makebox[0.3in][r]{\thesubsubsection.} \hspace*{3pt}#1}}%
+      \textbf{\thesubsection\space\space{#1}\space\newline}%
+      \everypar={}%
+    }%
+  \ignorespaces
+}
+
+\newcommand{\customsubsubsection}[1]{%
+  \par
+  \pagebreak[2]%
+  \refstepcounter{subsubsection}%
+    \everypar={%
+      {\setbox0=\lastbox}% Remove the indentation
+      \addcontentsline{toc}{subsubsection}{%
+        {\protect\makebox[0.3in][r]{\thesubsubsection.} \hspace*{3pt}#1}}%
+      \textbf{\thesubsubsection\space\space{#1}\space}%
+      \everypar={}%
+    }%
+  \ignorespaces
+}
+
+
+\def\ourapproach{\textsc{EgoAdapt}\xspace}
+\def\ourpolicy{TeMPLe\xspace}
+
+\newcommand{\policy}{\mathbf{\pi}}
+
+
+\title{\textsc{EgoAdapt}: Adaptive Multisensory Distillation and Policy Learning \\ for Efficient Egocentric Perception}
+
+%%%%%%%%% AUTHORS - PLEASE UPDATE
+\author{
+Sanjoy Chowdhury$^{1,2,\dagger}$ \quad Subrata Biswas$^{2,3\dagger}$ \quad Sayan Nag$^4$ \quad Tushar Nagarajan$^5$ \\
+Calvin Murdock$^2$ \quad Ishwarya Ananthabhotla$^2$ \quad Yijun Qian$^2$ \\
+Vamsi Krishna Ithapu$^2$ \quad Dinesh Manocha$^1$ \quad Ruohan Gao$^1$ 
+\vspace{1mm} \\
+$^1$University of Maryland, College Park \quad
+$^2$Meta Reality Labs \quad
+$^3$Worcester Polytechnic Institute \\
+$^4$University of Toronto \quad
+$^5$FAIR, Meta AI
+\vspace{0.5mm} \\
+\texttt{\footnotesize\{sanjoyc, dmanocha, rhgao\}@umd.edu} \quad
+\texttt{\footnotesize \{tusharn, cmurdock, ishwarya, ithapu\}@meta.com} \\
+\texttt{\footnotesize sayan.nag@mail.utoronto.ca} \quad \texttt{\footnotesize sbiswas@wpi.edu} \\
+}
+\begin{document}
+\maketitle
+
+
+
+\begin{abstract}
+\blfootnote{$ ^\dagger$ Work done during internship at Meta Reality Labs. }
+%Egocentric videos offer rich contexts for understanding user interactions and surrounding environment by encompassing multisensory perception. Recent advances in audio-visual egocentric understanding models are promising, but their heavy computational requirements pose a major caveat for their practical applicability.
+Modern perception models, particularly those designed for multisensory egocentric tasks, have achieved remarkable performance but often come with substantial computational costs.
+%with their ability to integrate multisensory data, offer a rich context for understanding user interactions and the surrounding environment.
+%While recent advances in models designed for egocentric perception are promising, their substantial computational demands pose a significant challenge, particularly given the inherent power constraints of wearables.
+These high demands pose challenges for real-world deployment, especially in resource-constrained environments. 
+In this paper, we introduce \ourapproach, a framework that adaptively performs cross-modal distillation and policy learning to enable efficient inference across different egocentric perception tasks, including egocentric action recognition, active speaker localization, and behavior anticipation. Our proposed policy module is adaptable to task-specific action spaces, making it broadly applicable. 
+%(audio-visual action recognition, active speaker localization, behavior anticipation). \RGnote{already mentioned below}
+%We claim that our proposed approach can be extended to further egocentric settings with suitable adjustments. 
+Experimental results on three challenging egocentric datasets---EPIC-Kitchens, EasyCom, and Aria Everyday Activities---demonstrate that our method significantly enhances efficiency, reducing GMACs by up to $89.09\%$, parameters up to $82.02\%$, and energy up to $9.6 \times$, while still on-par and in many cases outperforming, the performance of corresponding state-of-the-art models.
+%We demonstrate the effectiveness of our approach on EPICKitchens, EasyCom and Aria
+%Everyday Activities (AEA) datasets %for egocentric action recognition, active speaker localization, and egocentric behavior anticipation tasks, respectively, 
+%where our method achieves comparable performance (in most cases outperform) compared to current state-of-the-art methods.
+
+\end{abstract}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{figures/EgoAdaptTeaser8.png}
+  \vspace{-0.2in}
+  \caption{\textbf{We introduce \ourapproach, a unified framework combining cross-modal distillation and policy learning} for efficient multisensory egocentric perception. It optimizes the use of constituent modalities for efficient inference and is adaptable to various egocentric perception tasks, including action recognition, active speaker localization, and behavior anticipation.}
+  %egocentric multisensory framework, generalizable across several downstream tasks by learning optimal usage of the constituent modalities. To enable the AR/VR devices operate at a low computation budget, our approach systematically leverages combination of modalities by striking a good balance between performance and efficiency. \ourapproach outperforms existing baselines on performance per unit GMACs.
+  % }
+  
+  % We also display Average Top-1 Accuracy (\%) vs. $\log$(Energy), size $\propto$ parameters, across different SOTA 
+  % % \textcolor{color1}{\textbf{Visual-only}}, \textcolor{color2}{\textbf{Audio-visual}}, and \textcolor{color3}{\textbf{Efficiency-driven}} 
+  % models for the Action Recognition task on EpicKitchens-100 dataset. The sizes of the blobs are directly proportional to the number of model parameters. 
+
+  
+  % Teaser. \RGnote{Ideas for teaser figure? More general across tasks on the joint distillation and policy learning strategy}
+  
+  \label{teaser}
+  \vspace{-1em}
+\end{figure}
+
+
+
+\vspace{-5mm}
+
+\section{Introduction}
+
+% \RGnote{The current version motivates from similar perspective as those efficient video action recognition work (on how video clips are expensive). We should motivate more from the egocentric perspective. XR devices and egocentric video have multisensory input, which is rich in information. However, on-device compute needs efficient processing of these multisensory streams for egocentric understanding. Don't focus on action recognition.}
+
+% \RGnote{And we get to our key idea too late. It's fine to motivate from the VR/AR and efficient perspective. But then quickly, we need to motivate on what are the key challenges. What compute is needed? What do we need to be more efficient: we need a use a cheaper model to replace an expensive model (distillation), and we also need to have a policy to choose wha model/modality/frame/audio-channel to use. Then introduce the key idea that addresses these problems ..... Also we need to make it well-motivated and clear why we need both distillation and policy learning, and how can they help/compliment each other. We can discuss.}
+
+%% motivation from egocentric, on device perspective 
+
+%% revised section starts here
+%Understanding behavioral and conversational context and dynamics from an egocentric perspective is vital for creating realistic and useful augmented/virtual reality (AR/VR) experiences. Computation efficiency is a critical consideration for AR/VR devices, as these systems require real-time processing of vast amounts of data to deliver seamless and immersive experiences. The limited power budget and thermal constraints of these wearable devices make it essential to optimize computational resources, ensuring that the device can operate for extended periods without exhausting itself. Moreover, efficient computation enables faster response times, reduced latency, and improved overall performance, which are crucial for delivering an engaging and interactive AR/VR experience. 
+%% revised section ends here
+
+% \textcolor{red}{FOCUS LESS ON ON-DEVICE / EDGE DEVICE: SANJOY }
+% \RGnote{We need to update the supp. video to make it more polished, and ideally add captions or narrations. We can also highlight again how we are different from prior work (EgoDistill and AdaMML) there.}
+% \RGnote{Reviewer 9fWd has many detailed comments on presentation and clarity. Make sure we address all of them.}
+
+Recent developments in augmented reality (AR) and virtual reality (VR) are revolutionizing the way people interact with the digital world. %Central to these advancements is the capability to recognize user behaviors (eye gaze, hand object interaction, \etc) and understand the surrounding environment through %multisensory egocentric data streams captured by wearable devices such as head-mounted cameras, smart glasses, and VR headsets.
+%A crucial aspect of these systems is the ability to recognize user behavior from egocentric video captured by a head-mounted camera.
+These systems often rely on the ability to recognize user behaviors---such as eye gaze, head motion, and hand-object interactions---and understand the surrounding contexts using multisensory data streams.
+%On these devices, computation efficiency is a critical consideration %in order %for these wearable devices, 
+%which require real-time processing of all sensory data streams 
+%to provide seamless and immersive experiences. 
+%due to limited on-device power budget and thermal constraints, which necessitate the optimization of computational resources to ensure prolonged operation. 
+However, achieving real-time inference in such applications remains a challenge due to the substantial computational demands of state-of-the-art egocentric perception models. Efficient computation is essential not only for managing resource constraints, but also to enable faster response times, reduced latency, and improved overall system performance, all of which are crucial for delivering an engaging and interactive AR/VR experience. 
+
+Despite significant progress in egocentric video understanding~\cite{datta2022episodic, damen2022rescaling, grauman2022ego4d, fan2021multiscale, he2019rethinking, omnivore, li2022egocentric, liu2022joint, patrick2021keeping, plizzari2022e2, jia2024avgraph, perceptiontest, sigurdsson2018charades}, most current approaches still rely on computationally expensive clip-based models, similar to those used for conventional third-person view videos \cite{park2022per, yang2021beyond, pei2023clipping}. 
+%While these models are powerful in analyzing and understanding users and their environments from an egocentric perspective, 
+While effective in analyzing and understanding users and their environments, these models often fail to account for the necessity of resource efficiency, particularly in scenarios where power, memory, or thermal constraints are limiting factors.
+
+%the unique power constraints inherent to wearable devices \cite{possas2018egocentric, engel2023project, easycom}. 
+
+
+%lately, driven by the availability of large scale datasets~\cite{damen2022rescaling, perceptiontest, egoexo4d, grauman2022ego4d, sigurdsson2018charades} and the introduction of various new egocentric tasks~\cite{datta2022episodic, fan2021multiscale, he2019rethinking, omnivore, li2022egocentric, liu2022joint, patrick2021keeping, plizzari2022e2, jia2024avgraph}. 
+%However, 
+%most of these methods, continue to focus on developing robust clip-based video models, similar to those used for processing conventional third-person view videos~\RGnote{CITE SOME WORK HERE}, to analyze and understand users and the environment from an egocentric perspective, without taking into account the unique power constraints inherent to wearable devices.
+%As a result, there is an urgent need to develop efficient methods for multisensory egocentric perception that can balance accuracy and computational complexity.
+%This domain has been garnering significant attention from the research community lately fuelled by large scale datasets \cite{damen2022rescaling, perceptiontest, egoexo4d, grauman2022ego4d, sigurdsson2018charades}. To this end, various egocentric tasks \cite{datta2022episodic, fan2021multiscale, he2019rethinking, omnivore, li2022egocentric, liu2022joint, patrick2021keeping, plizzari2022e2}
+
+%have centered on developing robust clip-based video models. 
+%These models process short video clips, typically spanning only a few seconds, to analyze and understand human actions from an egocentric perspective. Notwithstanding these models' promising performance, they typically rely on densely sampled frames with temporally-aware operations, making them computationally intensive.
+
+%This poses a significant challenge for AR/VR devices with limited resources or real-time video applications that require low latency. As a result, there is an urgent need to develop efficient methods for egocentric video understanding that can balance accuracy and computational complexity. This is an important, yet unsolved problem that requires innovative solutions to enable seamless and efficient processing of egocentric videos.
+
+
+
+% \begin{figure}[t]
+%     \centering
+%     \begin{subfigure}
+%         \includegraphics[width=0.5\textwidth]{figures/teaser.pdf}
+%         \caption{Average performance on AVQA/MUSIC-AVQA}
+%         \label{fig:existential vs all}
+%     \end{subfigure}
+    
+%     % \caption{\textbf{Multi-dimensional visualizations}. (a) The category-wise average performance of all 9 AVLLMs over  and  suites. (b) Model-wise performance comparison on the three compositional understanding tasks (c) Aggregated results of task-wise each model's performance (d) Highlights majority of AVLLMs respond with a `Yes' when presented with perturbed queries.} 
+%     \label{fig:enter-label}
+%     % \vspace{-7mm}
+% \end{figure}
+
+
+%%%%%%%%%%%%%%%%%%%%
+% \begin{figure}
+% \centering
+%     \begin{subfigure}[b]{0.24\textwidth}            
+%             \includegraphics[width=\textwidth]{example-image-a}
+%             \caption{SwissRanger by MESA}
+%             \label{fig:SRl}
+%     \end{subfigure}%
+%      %add desired spacing between images, e. g. ~, \quad, \qquad etc.
+%       %(or a blank line to force the subfigure onto a new line)
+%     \begin{subfigure}[b]{0.24\textwidth}
+%             \centering
+%             \includegraphics[width=\textwidth]{example-image-b}
+%             \caption{D-Imager by Panasonic}
+%             \label{fig:D-Imager}
+%     \end{subfigure}
+%     \caption{TOF depth cameras}\label{fig:TOF}
+% \end{figure}
+
+% \RGnote{For tasks, we can just use one singlepara to introduce all task, after introducing our key idea: disllation  + policy learning. }
+
+%We observe that wearable devices are often equipped with a rich array of sensory streams, such as RGB video frames, multi-channel audio, and human behavioral data,
+A key observation is that many egocentric perception models process multiple sensory modalities---such as RGB video, multi-channel audio, and behavioral data---simultaneously, even when all are not necessary for accurate inference, as illustrated in Fig.~\ref{teaser}. %While these multisensory data streams increase computational demands, it is often not necessary to utilize all of them simultaneously.
+%but also offer opportunities to develop more adaptable algorithms for efficient computation. 
+For instance, in the egocentric active speaker localization task \cite{jiang2022egocentric}, which aims to detect the spatio-temporal locations of active speakers, different modalities can be selectively employed: when multiple people are visible, visual cues such as gestures, facial expressions, and body motions can indicate who is speaking, whereas when speakers are outside field of view, multi-channel audio cues can be used to determine their locations \cite{tourbabin2019direction}. Similarly, auxiliary data, such as pose information from IMU sensors, can provide useful context while being computationally more efficient than processing high-resolution video streams. This suggests that adaptive use of different modalities can potentially significantly reduce computational overhead while maintaining performance.
+
+%can serve as a proxy for underlying intentions, helping to identify the active speaker. 
+%computationally efficient than visual streams, providing opportunities to reduce computational load and develop multisensory egocentric perception methods that balance accuracy with computational complexity.
+
+
+
+%Consequently, developing efficient methods for multisensory egocentric perception that effectively balance accuracy with computational complexity is becoming increasingly important. 
+
+To achieve this, we argue that two key strategies are essential. First, lightweight models should be employed for processing each modality, replacing the powerful yet costly models typically used in the literature. Second, there is a need for an adaptable mechanism to selectively utilize  
+%to enable the adaptable utilization of 
+necessary modalities based on context and varying computational constraints. Specifically, this involves devising a policy-driven approach that adaptively selects the appropriate modality---such as video frames and audio channels---at the right time. While prior work has explored either model distillation \cite{listentolook, tian2023view, yang2022efficient, radevski2023multimodal} or adaptive modality selection in isolation \cite{adamml, radevski2023multimodal}, a unified approach that integrates both strategies is crucial for maximizing efficiency.
+
+Model distillation reduces computational cost but remains static, failing to adapt to varying task demands. Conversely, adaptive modality selection dynamically allocates resources but often relies on expensive models, limiting overall gains. By jointly learning model distillation and policy optimization,  the approach benefits from a synergistic integration where the efficiency of a distilled model is complemented by the adaptability of policy optimization. This joint training enables the system to continuously refine its resource allocation strategy while maintaining low computational overhead, thereby achieving a balance between performance and efficiency that neither technique can reach alone. For example, \ourapproach achieves an improvement of $\sim$ 22\% on ASL compared to when joint distillation and policy learning is not employed.
+
+% \name \RGnote{Can you add something here to highlight the benefit of joint training? If possible, it would be great to even refer to a key result on this.}
+
+%to efficiently combine policy learning with cross-modal distillation. This enables us to learn the optimal policy for a given task and subsequently operate on the constituent modalities to efficiently tackle various egocentric tasks, including action recognition, active speaker localization, and behavior anticipation.
+To summarize, our main contributions are: 
+\begin{itemize}
+\item We propose a unified framework that harnesses the strengths of both cross-modal distillation and policy learning to achieve the optimal balance between performance and efficiency. 
+
+\item We efficiently train a multi-modal policy network jointly with the distillation model using standard backpropagation through Gumbel-Softmax sampling, adapting to various egocentric tasks 
+%such as action recognition, active speaker localization 
+by expanding its action space. 
+
+\item We validate our approach on three challenging datasets and egocentric perception tasks, achieving up to $89.09\%$ reduction in GMACs, $82.02\%$ reduction in parameters, and up to $9.6 \times$ reduction in energy, while still on-par and in many cases outperforming, the performance of corresponding state-of-the-art models.
+
+\end{itemize}
+
+%For example, For certain tasks like egocentric action recognition, audio can play a crucial role as it contains dynamics and rich contextual temporal information \cite{gaver1993world} and, most importantly, it is much more computationally efficient to process compared to video frames.  While we need both visual and audio streams for certain segments to improve the model confidence for recognizing the correct action, the rest of the segments can be processed with only one modality or even skipped without losing any accuracy, resulting in large computational savings compared to processing all the segments using both modalities. 
+
+%Given a long video, some modalities often provide irrelevant/redundant information for the recognition of the action class. Thus, utilizing information from all the input modalities may be counterproductive as informative modalities are often overwhelmed by uninformative ones in long videos. Furthermore, some modalities require more computation than others and hence selecting the cheaper modality with good performance can significantly save computation leading to more efficient video recognition.
+
+
+
+%Egocentric videos are rich in multiple modalities: RGB frames, human behavioral data (head motion, IMU, eye tracking), and audio. 
+%As a result, multi-modal learning which focuses on utilizing various modalities to improve the performance of a video recognition model, has attracted much attention in the recent years. Despite encouraging progress, multi-modal learning becomes computationally impractical in real-world scenarios where the videos are untrimmed and span several minutes or even hours. 
+
+
+% audio previewing for action recognition
+%For certain tasks like egocentric action recognition, audio can play a crucial role as it contains dynamics and rich contextual temporal information \cite{gaver1993world} and, most importantly, it is much more computationally efficient to process compared to video frames. 
+% For example, as shown in Fig. \ref{teaser} within a short clip of the action washing plates, 
+% Let us imagine a scenario of a person washing plates where a single frame includes most of the appearance information contained in the clip, i.e., {hands, faucet, sink}, while the accompanying audio (the sound of the water flowing through the dishes in this case) contains useful cues of temporal dynamics. Across the entire video, audio can also be beneficial to select the key moments that are useful for recognition. 
+%While we need both visual and audio streams for certain segments to improve the model confidence for recognizing the correct action, the rest of the segments can be processed with only one modality or even skipped without losing any accuracy, resulting in large computational savings compared to processing all the segments using both modalities. 
+
+%Based on this intuition, we present a new perspective for efficient video recognition by adaptively selecting input modalities, for recognizing complex actions. 
+%Analogous to this, for egocentric active speaker localization \cite{jiang2022egocentric} the aim is to detect the spatio-temporal location of all active speakers both within and outside the camera’s field of view (FOV) leveraging vision, multi-channel audio, head pose etc. For an wearable device, switching between these constituent modalities can be challenging specially when it is supposed to operate within a given budget. Keeping these constraints in mind, having a dynamic and adaptable framework which can efficiently choose the subsets of the modalities which are sufficient to efficiently address the task at a given instance is of extreme practical importance. To this end, our adaptable policy learning framework can play a pivotal role. 
+
+
+% AR example description starts
+
+% To this end, we ask a key question here: \textit{Do all the segments require both RGB and audio stream to recognize the action in this video?} As evident, the answer is clear: No. For example, the sound of the person talking initially can suggest that the actual action has not started, while the sound of the water flowing may indicate that the action is taking place. Our approach automatically learns such audio signals. 
+
+% AR example description ends
+
+
+
+
+% ASL task starts
+% Another important yet under-explored egocentric task is active speaker localization (ASL) where the aim is to detect the spatio-temporal location of all active speakers both within and outside the camera’s field of view (FOV). ASL involves estimating the relative direction of arrival of speech from an egocentric perspective. We follow the same set up as \cite{jiang2022egocentric} where active speakers typically correspond to the people who are speaking and `driving' the conversations. A good ASL system needs to account for the changing orientations of speakers from an egocentric point of view and be robust to speakers moving in and out of the visual field of view. Such a system should also ideally be agnostic to the number of microphone channels, thereby allowing for generalization to different AR devices with varying numbers of audio and/or visual channels. So essentially the task involves dealing with multiple downstream modalities such as vision, multi-channel audio, head pose etc. For an edge device switching between these constituent modalities can be challenging specially when it is supposed to operate within a given budget. Keeping these constraints in mind, having a dynamic and adaptable framework which can efficiently choose the subsets of the modalities which are sufficient to perform active speaker localization at a given instance is of extreme practical importance. To this end, our adaptable policy learning framework can play a pivotal role. 
+
+%% ASL ends
+
+
+%To summarize, our novel contributions are as follows:
+%\begin{itemize}
+%\item \textbf{A novel joint multi-modal training strategy:} We propose a novel and differentiable training strategy by efficiently combining policy learning with distillation from heavy teacher models. This enables us to learn the optimal policy for a given task and subsequently operate on the constituent modalities to efficiently tackle various egocentric tasks. 
+
+%\item \textbf{Adaptive policy module:} We efficiently train the multi-modal policy network jointly with the distillation model using standard backpropagation through Gumbel-Softmax sampling that can adapt to various egocentric tasks such as action recognition, active speaker localization by suitably expanding its action space. 
+
+
+%\item \textbf{Outperforming existing baselines:} Extensive experimental results on various benchmark datasets on egocentric action recognition and active speaker localization tasks demonstrate the effectiveness of our approach as \ourapproach leads to significant improvements in efficiency requiring up to \textit{$80\%$ fewer} GMACs and $12 \times$ fewer parameters than equivalent state of the art models.
+
+%\end{itemize}
+
+
+
+\section{Related Work}
+
+\noindent{\textbf{Efficient Video Understanding.}} The increasing demand for on-device applications has driven interest in efficient video recognition. Consequently, recent works are focusing on creating lightweight architectures that achieve high video recognition performances while conserving computational resources. Several studies focus on designing lightweight architectures \cite{feichtenhofer2020x3d, herath2020ronin, kondratyuk2021movinets, tran2018closer, zolfaghari2018eco} by reducing 3D CNN operations across densely sampled frames. 
+
+Another approach to efficiency focuses on adaptively selecting video content. Some methods reduce temporal redundancy by selectively processing video clips \cite{korbar2019scsampler}, frames \cite{frameexit, meng2020ar}, and feature channels \cite{adafuse}, while others address spatial redundancy by dynamically selecting smaller but important regions \cite{wang2021adaptive, wang2022adafocus}. Another work \cite{wang2022efficient} selects tokens in video transformers across spatial and temporal dimensions. Complementary to these methods, our method optimally leverages constituent modalities by learning an adaptable strategy that can efficiently switch between and guide each other to perform various downstream egocentric tasks.
+
+% Another line of research achieves efficiency by adaptively selecting video content to process. Some reduce temporal redundancy by adaptively selecting which video clip \cite{korbar2019scsampler}, frames \cite{frameexit, meng2020ar}, and feature channels \cite{adafuse} to process and which to skip, while others reduce spatial redundancy by dynamically selecting a smaller but important region to
+% process \cite{wang2021adaptive, wang2022adafocus}. Other work dynamically selects tokens in video transformers among both the spatial and temporal dimensions \cite{wang2022efficient}. Our idea is complementary to both these directions as rather than dynamically subsampling the visual content, we aim to optimally leverage the constituent modalities by learning an adaptable strategy that can efficiently switch between and guide each other to perform various downstream egocentric tasks.
+
+
+% Our results outperform state of the art sampling models. To our knowledge, ours is the first technique specifically aimed at accelerating egocentric video processing by combining policy learning and distillation modules.  
+
+
+
+
+
+\begin{figure*}[t]
+\centering
+  \includegraphics[width=.98\textwidth]{figures/egoadapt_iccv-main.png}
+  \vspace{-0.05in}
+  \caption{\textbf{Illustration of \ourapproach.} Our framework consists of two main components, a lightweight policy module \emph{$\Pi$} and a distillation module \emph{$\Phi$} composed of different sub-networks that are trained jointly (via late fusion with learnable weights) for various egocentric tasks, including action recognition, active speaker localization, and behaviour anticipation. The policy module is adaptable, dynamically selecting the optimal modality, video frame, and audio channel based on the downstream task
+  %s (action recognition v/s. active speaker localization etc.) 
+  to balance performance and efficiency. The entire pipeline is trainable jointly over multiple stages (right side). In Stage 1, the policy module is disabled. FPS: Frames per second. }
+  \label{main_diagram}
+  \vspace{-1em}
+\end{figure*}
+
+
+
+
+
+
+
+% In training, policies are
+% sampled from a Gumbel-Softmax distribution, which allows us to optimize the policy network via backpropagation. During inference, an
+% input segment is first fed into the policy network and then selected modalities are routed to the recognition network to generate segment-level
+% predictions. Finally, the network averages all the segment-level predictions to obtain the video-level prediction
+
+
+% talk about egocentric av action recognition
+
+
+% talk about egocentric av active speaker localization
+
+
+
+
+\vspace{0.05in}
+
+\noindent{\textbf{Multimodal Distillation.}} Knowledge distillation transfers knowledge from an expensive `teacher' model to a lightweight `student' model \cite{knowledgedistillation}. Approaches fall into three categories based on the knowledge type: responses, features, and relations. Response-based methods align the student’s predictions with the teacher's \cite{beyer2022knowledge, zhao2022decoupled}, feature-based methods match intermediate features \cite{shu2021channel, wang2019distilling}, and relation-based methods align inter-sample relationships between the teacher and student networks \cite{tian2019contrastive, park2019relational}.
+
+% Knowledge distillation aims to transfer knowledge learned by an expensive `teacher' model to a lightweight `student' model \cite{knowledgedistillation}. Existing approaches can be categorized into three groups based on what types of knowledge are distilled: responses, features, and relations. Response-based methods encourage the student to produce similar predictions to those of the teacher \cite{beyer2022knowledge, zhao2022decoupled}. While, feature-based distillation methods pursue the matching of intermediate features between students and teachers \cite{shu2021channel, wang2019distilling}. Relation-based models focus on aligning the
+% inter-sample relationship between teacher and student \cite{tian2019contrastive, park2019relational}.
+
+Recent work explores multimodal distillation in various ways: transferring from a RGB model to a flow or depth model \cite{garcia2018modality, gupta2016cross}, from a 3D model to a 2D model \cite{liu20213d}, or from a visual model to audio model \cite{gan2019self, aytar2016soundnet}. Listen To Look \cite{listentolook} incorporates both clip subsampling and video-to-audio distillation for fast activity recognition in third-person videos. EgoDistill \cite{egodistill} further explores the relationship between the camera wearer’s head motion and RGB signals to guide the distillation process. Different from these methods, we present a novel way to effectively combine policy and distillation for tackling different egocentric tasks. 
+
+% Our experiments show \ourapproach’s advantage over Listen To Look \cite{listentolook} and EgoDistill \cite{egodistill} in terms of the speed accuracy tradeoff on egocentric video datasets.
+
+
+
+
+\vspace{0.05in}
+
+\noindent{\textbf{Adaptive Computation.}} 
+Many adaptive computation methods are proposed to improve efficiency \cite{bengio2015conditional, bengio2013estimating, veit2018convolutional, wang2018skipnet, graves2016adaptive, figurnov2017spatially, mcgill2017deciding, meng2020ar}. BlockDrop \cite{blockdrop} dynamically selects layers per sample, while GaterNet \cite{geternet} learns channel-wise binary gates. Channel gating \cite{hua2019channel} skips computation on less impactful regions, and SpotTune \cite{spottune} adapts routing through fine-tuned or pre-trained layers. Adaptive region selection for fast object detection is explored in \cite{najibi2019autofocus, gao2018dynamic}. Inspired by \cite{wu2019adaframe, meng2020ar}, which use memory-augmented LSTMs for frame or modality selection \cite{adamml, wang2021adaptive}, we extend this strategy with cross-modal distillation in a unified framework.
+
+% Many adaptive computation methods have been recently proposed with the goal of improving computational efficiency \cite{bengio2015conditional, bengio2013estimating, veit2018convolutional, wang2018skipnet, graves2016adaptive, figurnov2017spatially, mcgill2017deciding, meng2020ar}. While
+% BlockDrop \cite{blockdrop} dynamically selects which layers to execute per sample during inference, GaterNet \cite{geternet} proposes a gating network to learn channel-wise binary gates for the main network. Channel gating network \cite{hua2019channel} identifies regions in the features that contribute less to the classification result, and skips the computation on a subset of the input channels for these ineffective regions. SpotTune \cite{spottune} learns to adaptively route information through fine-tuned or pre-trained layers for different tasks. Adaptive selection of different regions for fast object detection is explored in \cite{najibi2019autofocus, gao2018dynamic}. Drawing inspiration from prior works \cite{wu2019adaframe, meng2020ar} that introduce memory-augmented LSTMs to select the relevant frames or modality \cite{adamml, wang2021adaptive}, we apply a similar strategy for adaptive computation on egocentric perception tasks. But differently, we jointly train with cross-modal distillation in a unified framework.
+
+%discrete/continuous domains inputs for the first time.
+
+
+% AdaMML \cite{adamml} adaptively selects optimal modalities per input instance to improve efficiency in video recognition our approach can be extended for more than one task with variable action spaces e.g., switching between audio/visual modalities or choosing the best audio channels for active speaker localization task vs. choosing the most optimal frames for video action recognition task. To the best of our knowledge, this is the first work on data-dependent dynamic policy learning for efficient egocentric video recognition tasks.
+
+
+
+% \subsection{Egocentric Pretraining.}
+\vspace{-0.75em}
+\section{Our Approach: \ourapproach}
+
+\customsubsection{Problem Formulation}
+
+% \textcolor{red}{MENTION DIFFERENCES WITH ADAMML AND EGODISTILL -- REFER TO CVPR REBUTTAL: SUBRATA}
+% \RGnote{Be explicit on what we borrowed, and we are not just combining them. Emphasize why it's better and nontrivial to combine policy learning and distillation.}
+
+Given multisensory data streams from wearable devices over $K$ input modalities $\{\mathcal{M}_1, \mathcal{M}_2, \cdots, \mathcal{M}_K\}$, our goal is to learn the optimal trade-off between performance and efficiency. To achieve the goal, we introduce a joint distillation and policy learning framework (\cref{main_diagram}), 
+%for power-efficient multisensory egocentric perception, 
+containing two key modules: a cross-modal distillation module (CFD) $\Phi$ and a task-aware multisensory policy learning module (TeMPLe) $\Pi$, which we discuss in \cref{distillation} and \cref{policy_learning}, respectively. 
+%Finally, we discuss the joint training strategy of these two modules in \cref{combined_training}. 
+%The overall training involves three stages as illustrated in \cref{training_stages}, and 
+We discuss our three-stage joint training strategy of these two modules in \cref{combined_training}, illustrated in \cref{main_diagram}.
+%combined training strategy of a task-aware multisensory policy learning network (TeMPLe) $\Pi$ and a cross modal distillation (CFD) $\Phi$. 
+ %We elaborate more on our distillation strategy, CFD in \cref{distillation} that ingests the selected combination of modalities as determined by $\Pi$ (elaborated for each task in \cref{policy_learning}) thereby reducing redundancies in compute to effectively address various downstream tasks. Finally, in \cref{combined_training} we discuss the joint training strategy of $\Pi$ and $\Phi$. The overall training involves three stages as illustrated in \cref{training_stages}.
+
+
+
+
+% \begin{figure}[t]
+% \centering
+%   \includegraphics[width=0.8\columnwidth]{figures/EgoAdaptTrainingStages2.png}
+%   \vspace{-0.05in}
+%   \caption{\textbf{Training Stages of of \ourapproach.} The overall training consists of three stages. In the first stage we distill small student from a heavy teacher model. In the second stage, we use this frozen student model to learn a policy module. In the final stage, we jointly train the policy and the distilled module.}
+%   \label{training_stages}
+%   \vspace{-1.5em}
+% \end{figure}
+
+
+
+
+Under a typical egocentric audio-visual setting, the modalities can be multi-channel audio $\mathcal{A}$, vision $\mathcal{V}$, and behavioral data (head pose, gaze, \etc) $\mathcal{B}$. 
+While the distillation module $\Phi$ distills knowledge from a powerful yet costly teacher model to a lightweight student model for efficiently processing each modality,
+%Due to the inherent nature of different egocentric tasks, 
+the policy module $\Pi$ is responsible for ensuring the optimal usage of the modalities under disposal by learning to choose the best possible configuration at a given instance, \ie combination of audio channels, salient visual frames, or turning on/off a certain input modality altogether. 
+%\RGnote{I commented it out as it seems not necessary to explain this here, and too defensive.}
+%We note that learning a unified policy under this set up is challenging primarily because: i) absence of data benchmarks which facilitates tasks under consideration ii) distributional gap between different data modalities $\mathcal{M}$, e.g., action recognition data contains single channel audio whereas, ASL requires audio with spatial understanding by capturing multi-channel audio.
+Our pipeline is designed to address a variety of multisensory egocentric perception tasks. In this work, we demonstrate its applicability by tackling three tasks: \textit{active speaker localization}, \textit{action recognition}, and \textit{behavior anticipation}.
+
+For \textit{active speaker localization and behavior anticipation}, we adopt a saliency-driven modality switching mechanism through TeMPLe to dynamically switch between modalities, activating only those sensors that offer the highest trade-off between performance and efficiency for a task at a given time.
+\begin{equation}
+    \mathcal{M}^t_s = \operatorname*{argmax}_\mathcal{M} f_s\left(\{\mathcal{M}_1, \mathcal{M}_2, \cdots, \mathcal{M}_K\}\right)
+\end{equation}
+Here, $\mathcal{M}^t_s$ is the most salient modality at time $t$, and $f_s(\cdot)$ represents the saliency score of the modality.
+
+For {action recognition}, we employ a saliency-based adaptive frame-selection strategy that is uniquely powered by audio previewing. Audio previewing involves analyzing short segments of audio data to detect cues that may indicate the regions of interest to detect an action. Unlike previous approaches \cite{egodistill}, which sample more than one frames from the video, we enforce a strict one-frame policy for an action via TeMPLe. Given a sequence of frames $s_t$ from a long untrimmed video, the most salient frames are detected by the following equation
+\begin{equation}
+    \{
+   s_t
+   |
+   \exists_{s_{t_1 : t_2}} > \delta :\ 
+   s_t \in \operatorname*{argmax}_{k \in s_{t_i:t_{i+w}}(s_t)}\mathcal{A}_{\Pi(t)}
+    \}
+\end{equation}
+
+Here, $s_t$, are the selected frames based on $\mathcal{A}_{\Pi(t)}$ for each window $s_{t_i:t_{i+w}}$, where $w$ is the window length and $i \in [0, t-w]$. A frame is chosen if its value exceeds threshold $\delta$. We determine $\delta$ through empirical evaluation.
+
+ 
+Unlike existing methods \cite{adamml}, we unify distillation and policy learning by reconciling two fundamentally different learning processes: one that transfers continuous, smooth knowledge from a teacher model (distillation) and another that makes discrete, reward-driven decisions (policy learning). \ourapproach integrates these through $\Phi$ and $\Pi$ by managing interference between the learning signals and addressing training instabilities.
+
+
+
+% We jointly train $\Pi$ and $\Phi$ for each task which we elaborate next. 
+
+
+
+
+
+
+
+% Given a video $V$ containing a sequence of segments $\{s_1, s_2, \cdots, s_T \}$ 
+
+
+
+ 
+% \RGnote{Let's not constrain ourselves to videos. We can call multisensory data streams (from wearable devices).}
+% \RGnote{We need to say more here before jumping into policy learning. We should explain on a high level independent of any task what is distillation used for and what is policy learning used for, and how they complement each other. Can we define something task-agnostic here? It doesn't have to be exact for each task, but should show the connection between the two. First, we need to learn the right policy to choose what to use (which audio channel/modality/video frame etc.), then we need to have a more efficient model to process the chosen data input. Could even consider making a small one-column figure for it.}
+
+
+% \RGnote{I think we need to restructure the below, let's discuss.}
+
+% \subsubsection{Active Speaker Localization.}
+
+\vspace{0.05in}
+
+\customsubsection{Cross-Modal Feature Distillation}
+\label{distillation}
+\vspace{0.02in}
+
+% \subsubsection{Action Recognition.}
+%\RGnote{We need to cite some prior work, and be explicit on how prior work is doing distillation and what we borrowed from them / how we got inspired by their approaches ... and how are we different...}
+
+% \RGnote{Careful about symbols. $\Phi$ is used twice?}
+% \RGnote{Move this to before policy learning?}
+
+% KD methods have been extended to achieve knowledge transfer across multimodal data \cite{}
+
+% 
+
+% \RGnote{I removed the above, if you want to add somthing, maybe merge it into the last para in this subsection.}
+
+We first introduce the \underline{C}ross-Modal \underline{F}eature \underline{D}istillation (CFD) module, where we leverage compute-intensive teacher models $\Omega$ to distill knowledge into smaller student model $\Phi$. For a short video clip, a set of sparsely sampled frames $\mathcal{I}$ often already captures key \emph{semantic} information. Complementary to this, the audio $\mathcal{A}$ and behavioral information $\mathcal{B}$ capture \emph{contextual} information. Moreover, $\mathcal{A}$ and $\mathcal{B}$ are very efficient to process as compared to the expensive visual modality. Specifically, we obtain $\Phi$ that achieves $\Phi(\mathcal{I}, \mathcal{A}, \mathcal{B}) \approx \Omega(\mathcal{V})$ \cite{egodistill}. Such a lightweight model will be able to approximate the result of the heavy video model while being much more efficient. Our approach is agnostic to the specific video model $\Omega$. 
+
+% \RGnote{Can condense here and explicitly acknowledge/cite prior work that also do cross-modal distillation.}
+
+% \RGnote{Why we didn't talk about IMU here?}
+From the visual frames $\mathcal{I}$, associated audio $\mathcal{A}$ and behavioral signals $\mathcal{B}$ (for ASL, behavior anticipation), we extract image features $\mathbf{z}_{\mathcal{I}} = f_{\mathcal{I}}(\mathcal{I})$, audio features $\mathbf{z}_{\mathcal{A}} = f_{\mathcal{A}}(\mathcal{A})$ and behavioral features $\mathbf{z}_{\mathcal{B}} = f_{\mathcal{B}}(\mathcal{B})$ using lightweight feature encoders $f_{\mathcal{I}}$, $f_{\mathcal{A}}$ and $f_{\mathcal{B}}$  respectively.
+Then, we fuse $\mathbf{z}_{\mathcal{I}}$, $\mathbf{z}_{\mathcal{A}}$, and $\mathbf{z}_{\mathcal{B}}$ with a fusion network $\xi$ to obtain the fused feature $\mathbf{z}_{\phi}  = \xi(\mathbf{z}_{\mathcal{I}}, \mathbf{z}_{\mathcal{A}}, \mathbf{z}_{\mathcal{B}})$. Finally, a fully-connected layer uses the fused feature to predict class logits $\Phi(\mathcal{I}, \mathcal{A}, \mathcal{B}) \in \mathbb{R}^C $. 
+
+% The fused feature $\mathbf{z}_{\phi}$ contains semantic information from the image frame coupled with complementary contextual information from audio and subject behavior, allowing us to accurately operate at the less expensive approximated version of the long untrimmed video.
+
+We train $\Phi$ with a combination of three losses, as follows. First, we train $\Phi$ to approximate the original visual feature $\mathbf{z}_{\mathcal{V}}$ from the teacher model $\Omega$:
+\vspace{-0.05in}
+\begin{equation}
+    \mathcal{L}_1 = \sum_{(\mathbf{z}_{\Omega_i}, \mathbf{z}_{\phi_i})} \left\| \mathbf{z}_{\Omega_i} - \mathbf{z}_{\phi_i} \right\|_1.
+\vspace{-0.1in}
+    \end{equation}
+% This cross-modal loss encourages the fused feature $\mathbf{z}_{\phi}$ to match the teacher feature, i.e., the combined features from the different modalities should match in the feature space.
+
+Training with $\mathcal{L}_1$ alone does not replicate performance of $\Omega$. So, we train $\Phi$ with a knowledge distillation loss:
+\begin{equation}
+    \mathcal{L}_{\text{KD}} = \sum_{(\mathcal{V}_i, \mathcal{I}_i, \mathcal{A}_i, \mathcal{B}_i)}
+    \mathcal{D}_{\text{KL}} (\sigma(\Omega(\mathcal{V}_i)/\tau), \sigma(\Phi (\mathcal{I}_i, \mathcal{A}_i, \mathcal{B}_i)/\tau)),
+\vspace{-0.05in}
+\end{equation}
+where $(\mathcal{V}_i, \mathcal{I}_i, \mathcal{A}_i, \mathcal{B}_i)$ represents the $i$-th clip, $\mathcal{D}_{\text{KL}}$ measures KL-divergence between the class logits of $\Omega$ and $\Phi$, and $\tau$ is a temperature parameter. $\mathcal{L}_{\text{KD}}$ provides soft guidance through the heavy teacher model output to train a generalizable student model.
+
+Finally, to further encourage preservation of task specific features, we also compute the prediction loss:
+\begin{equation}
+    \mathcal{L}_{\text{GT}} = \sum_{(\mathcal{I}_i, \mathcal{A}_i, \mathcal{B}_i)}
+    \mathcal{L}_{\text{CE}}( c_{i},  \sigma(\Phi (\mathcal{I}_i, \mathcal{A}_i, \mathcal{B}_i))),
+    \label{eq:gt}
+\end{equation}
+where $c_i$ is the ground-truth label. The final training loss:
+\begin{equation}
+    \mathcal{L}_\Phi = \alpha \mathcal{L}_{\text{KD}} + (1-\alpha) \mathcal{L}_{\text{GT}} + \beta \mathcal{L}_1,
+    \label{eq:full}
+\end{equation}
+where $\alpha$ controls balance between knowledge distillation and task specific training \cite{hinton2015distilling}, and $\beta$ controls weight for feature space matching ($\alpha, \beta$ ablations in supplementary). 
+
+Our cross-modal feature distillation module is inspired by previous distillation-based approaches~\cite{egodistill,listentolook,gan2019self,aytar2016soundnet,garcia2018modality, gupta2016cross}. However, our approach \textit{extends these methods by incorporating a more comprehensive sensory suite} (video frames, multi-channel audio, and behavioral data) under a multitask setting, and we also \textit{jointly train} this module with policy learning, as discussed below.
+
+
+% Although cross modal distillation has been explored in the literature, to the best of our knowledge existing works are limited to a single task setting -- while we explore the same under multi task setting by tackling continuous domain (action recognition) and discrete domain (ASL) tasks. Moreover, joint training of a distillation and policy learning module is also relatively unexplored.
+
+\vspace{0.05in}
+
+\customsubsection{Task-Aware Multisensory Policy Learning}
+\label{policy_learning}
+\vspace{0.02in}
+
+% \RGnote{add here more general}
+
+We introduce our \underline{T}ask-Awar\underline{e} \underline{M}ultisensory \underline{P}olicy \underline{L}earning N\underline{e}twork (TeMPLe), which is designed to learn dynamic actions for optimally selecting video frames, audio channels, and modalities. Given the diverse characteristics and available modalities across different egocentric tasks and datasets, we use a task-specific action space. 
+%by sampling from task-specific action spaces $\Psi$.
+For active speaker localization and behavior anticipation, we learn an optimal policy that chooses which modalities to use. Specifically for audio, the policy selects a subset of audio channels rather than using all available channels. For action recognition, we initially use audio to identify temporal regions of interest and subsequently learn to select the most informative video frame within those regions. 
+% \RGnote{Please double check what I am writing here is correct.}
+
+%$\Psi_{1}$ = \{SelectModalities($\mathcal{A, V, B}$), SelectChannels($\mathcal{A}_i)$\}; where $i$ represents audio channels. For action recognition: $\Psi_{2}$ = \{SelectFrame($\mathcal{V}$)\} etc. Next, we elaborate on the policy learning strategies for each task.
+
+\vspace{0.05in}
+
+\customsubsubsection{Active Speaker Localization.}
+\label{asl_policy}
+% Learning an optimal multi-modal selection policy becomes exponentially complex as the number of potential configurations increase with the number of input segments and modalities. 
+We design a policy network that contains lightweight modality-specific feature extractors and an LSTM module to output a binary policy per segment for each modality to represent which modalities to keep \cite{adamml}. During training, the policy network is jointly trained with the task network using Gumbel-Softmax sampling \cite{jang2016categorical}. During inference, the policy network first decides the optimal combination of modalities to use for the given segment, which is subsequently forwarded to the task network to predict the outputs.
+
+
+At the $t$-th time step, LSTM takes in joint feature $f_t$ of current segment $s_t$, previous hidden states $h_{t-1}$, cell outputs $o_{t-1}$ to compute current hidden $h_t$ and cell states $o_t$:
+\vspace{-1.5mm}
+\begin{equation}
+    \label{eq:lstm}
+    h_t, o_t = \text{LSTM}(f_t, h_{t-1}, o_{t-1}).
+\vspace{-1mm}
+\end{equation}
+Given the hidden state, the policy network estimates a distribution for each modality and samples binary decisions $u_{t,k}$ that indicate whether to select modality $k$ at time step $t$ ($\mathbf{U} = \{\mathbf{u}_{t,k}\}_{l\le T, k\le K}$) via Gumbel-Softmax operation. Based on these decisions, at a given instance the corresponding modality inputs are forwarded to the next module.
+
+\vspace{1mm}
+\noindent{\textbf{Gumbel-Softmax Sampling.}} The policy thus learned is discrete thereby making the network training non-differentiable which hinders employing standard backpropagation. 
+% One way to solve this is to convert the optimization to a reinforcement learning problem and then derive the optimal parameters of the policy network with policy gradient methods~\cite{williams1992simple,sutton2018reinforcement}. However, RL policy gradients are often complex, unwieldy to train and require techniques to reduce variance during training as well as it is slow to converge in many applications~\cite{wu2018blockdrop,wu2019liteeval,jang2016categorical,wu2019multi}.
+% As an alternative, in this paper, 
+Inspired by \cite{adamml}, we adopt Gumbel-Softmax sampling \cite{jang2016categorical} to resolve this non-differentiability and enable direct optimization of the discrete policy in an efficient way.
+% The Gumbel-Softmax trick \cite{jang2016categorical} is a simple and effective way to replace the original non-differentiable sample from a discrete distribution with a differentiable sample from a corresponding Gumbel-Softmax distribution.
+Specifically, at each time step $t$, we first generate the logits $z_k\in\mathbb{R}^2$ (\ie, output scores of policy network for modality $k$) from hidden states $h_t$ by a fully-connected layer $z_k={FC}_k(h_t,{\theta_{FC}}_k)$ for each modality and then use the Gumbel-Max trick \cite{jang2016categorical} to draw discrete samples from a categorical distribution as: 
+\vspace{-0.05in}
+\begin{equation} 
+\label{eq:gumbelmax}
+    \hat{P}_k = \arg\max_{i\in \{0,1\}} (\log z_{i,k}+G_{i,k}), \ \ \ \ \ k \in [1, ..., K] \vspace{-1mm}
+\end{equation} 
+where $G_{i,k}=-\log(-\log U_{i,k})$ is a standard Gumbel distribution with $U_{i,k}$ sampled from a uniform i.i.d $Unif(0,1)$.
+% Due to non-differentiable property of $\argmax$ operation in Equation~\ref{eq:gumbelmax}, Gumbel-Softmax distribution \cite{jang2016categorical} is thus used as a continuous relaxation to $\operatorname*{arg\,max}$. 
+$\hat{P}_{k}$ is represented as a one-hot vector and is relaxed to a real-valued vector ${P}_k$ using softmax: 
+\vspace{-1mm}
+\begin{equation}
+\label{eq:one}
+    P_{i,k}=\frac{\exp((\log z_{i,k}+G_{i,k})/\tau)}{\sum_{j\in \{0,1\}} \exp((\log z_{j,k}+G_{j,k})/\tau)}, 
+\vspace{-1mm}
+\end{equation}
+where $i\in \{0,1\}, \ k \in [1, ..., K]$, $\tau$ denotes temperature that controls the discreteness of $P_{k}$. Intuitively, when $\tau$ approaches 0 the samples from the Gumbel Softmax follows the discrete distribution. 
+
+
+% ($\lim\limits_{\tau\to +\infty} P_k$ converges to a uniform distribution and $\lim\limits_{\tau\to 0} P_k$ becomes a one-hot vector).
+
+% More specifically, when $\tau$ becomes closer to $0$, the samples from the Gumbel Softmax distribution become indistinguishable from the discrete distribution (i.e, almost the same as the one-hot vector). 
+% In summary, during the forward pass, we sample the policy using Equation~\ref{eq:gumbelmax} and during the backward pass, we approximate the gradient of the discrete samples by computing the gradient of the continuous softmax relaxation in Equation~\ref{eq:one}. 
+
+\begin{table}[!t]
+ \resizebox{\columnwidth}{!}{
+\begin{tabu}{l|ccccc}
+\hline
+% \rowcolor[HTML]{c0c0c0} 
+\multicolumn{1}{l|}{\textbf{Method}} & \begin{tabular}[c]{@{}c@{}}\textbf{Input} \\ \textbf{resolution} $\downarrow$ \end{tabular} & \textbf{Verb}$\uparrow$ & \textbf{Noun}$\uparrow$ & \textbf{Action}$\uparrow$ & \textbf{GMACs}$\downarrow$ \\ 
+
+% \hline
+\hline
+% \rowcolor[HTML]{E0E0E0}
+% \multicolumn{6}{c}{\textit{SOTA baselines}}\\
+% % \midrule
+% \rowfont{\color{lightgray}}
+% MFormer-HR \cite{patrick2021keeping}                                                  & 336 $\times$ 336                      & 67.0          & 58.5          & 44.5            &       267.42         \\
+
+% %\rowcolor[HTML]{c0c0c0} 
+\rowfont{\color{lightgray}}
+MoViNet-A6 \cite{kondratyuk2021movinets}                                                  & 320 $\times$ 320                      & 72.24          & 57.31          & 47.79            &            79.35    \\
+
+% \rowfont{\color{lightgray}}
+% MeMViT \cite{wu2022memvit}                                                     & 224 $\times$ 224                      & 71.4          & 60.3          & 48.4            &       161.90         \\
+
+% %\rowcolor[HTML]{c0c0c0} 
+% Omnivore \cite{omnivore}                                                    & 224 $\times$ 224                      & 69.5          & 61.7          & 49.9            &           $-$     \\
+% MTV-B \cite{yan2022multiview}                                                        & 280p                      & 69.9          & 63.9          & 50.5            &         768.13       \\
+
+% LaViLa (TSF-L) \cite{lavila}                                                        & 224 $\times$ 224                      & 72.0          & 62.9          & 51.0            &        1317.68        \\
+
+% AVION (ViT-L) \cite{avion}                                                        & 224 $\times$ 224                      & 73.0          & 65.4          & 54.4            &        $-$        \\
+% %\rowcolor[HTML]{c0c0c0} 
+% % TIM visual only  \cite{tim}                                           & 224 $\times$ 224                      & 76.2  & 66.4  & 56.4 & 23.58G         \\ \hline
+% \midrule
+% \rowcolor[HTML]{E0E0E0}
+% \multicolumn{6}{c}{\textit{Audio-visual models}}\\
+% % \midrule
+\rowfont{\color{lightgray}}
+TBN \cite{kazakos2019epic}                                                         & 224 $\times$ 224                      & 66.03          & 47.24          & 36.72            &         75.73       \\
+% %\rowcolor[HTML]{c0c0c0}
+
+% \rowfont{\color{lightgray}}
+% MBT \cite{nagrani2021attention}                                                         & 224 $\times$ 224                      & 64.8          & 58.0          & 43.4            &     201.64           \\
+
+% MTCN \cite{kazakos2021little}                                                        & 336p                      & 70.7          & 62.1          & 49.6            &       $-$         \\
+% %\rowcolor[HTML]{c0c0c0} 
+% M\&M \cite{xiong2022m}                                                       & 420p                      & 72.0          & 66.3          & 53.6            &           $-$     \\
+ 
+
+
+% % \hline
+
+% \midrule
+% \rowcolor[HTML]{E0E0E0}
+% \multicolumn{6}{c}{\textit{Efficiency driven models}}\\
+% \midrule
+
+\rowfont{\color{lightgray}}
+AdaFuse \cite{adafuse}                                                     & 224 $\times$ 224                      & 65.52  & 55.75  & 50.16    &      95.84    \\
+
+\rowfont{\color{lightgray}}M\&M      & 224 $\times$ 224            &    71.3                          &  66.2                           &          53.6                       &                  $98.8$             \\
+
+% STTS \cite{wang2022efficient}                                                     & 224 $\times$ 224                      & 67.49  & 56.95  & 51.33    & 1420.01         \\
+\rowfont{\color{lightgray}}LaViLa     &  224 $\times$ 224           &   72.0                           &     62.9                         &           51.0                     &            $185$                   \\
+
+% STTS \cite{wang2022efficient}                                                     & 224 $\times$ 224                      & 67.49  & 56.95  & 51.33    & 1420.01         \\
+\rowfont{\color{lightgray}}
+Ego-only \cite{ego-only}                                                     & 224 $\times$ 224                      & 73.33  & 59.48  & 52.59    &   507.39       \\
+
+% \rowfont{\color{lightgray}}
+% MMD \cite{radevski2023multimodal}                                                     & 224 $\times$ 224                      & 66.9  & 53.9  & 46.1    &  280.66        \\
+
+
+% \hdashline
+\hline
+
+ListenToLook \cite{listentolook}                                                     & 224 $\times$ 224                      & 61.27  & 52.52  & 39.85    &     380.46     \\
+
+AdaMML \cite{adamml}                                                     & 224 $\times$ 224                      &  64.95 & 55.27  & 41.73    &  277.76        \\
+
+VS-VIO \cite{yang2022efficient}                                                     & 224 $\times$ 224                      & 61.37  & 52.21  & 38.07    &   106.97       \\
+
+% [-1.5ex]
+
+% \multicolumn{6}{}{\dotfill} \\
+
+% [-0.75ex]
+\hline
+
+TIM AV \cite{tim}                                                     & 224 $\times$ 224                      & \textbf{77.19}  & \textbf{67.22}  & \textbf{57.57}    & 26.62         \\
+
+\hline
+
+\ourapproach w/o TeMPLe                                                      & 224 $\times$ 224                      & 68.34  & 59.02  & 50.88    &  5.79        \\
+
+%\rowcolor[HTML]{c0c0c0}
+\rowcolor[HTML]{e7fae6}
+\textbf{
+\ourapproach}                                             & \textbf{224 $\times$ 224}                      & \underline{76.65}         & \underline{66.83}         & \underline{56.74}           & \textbf{7.14}          \\ \hline
+\end{tabu}
+}
+\vspace{-0.05in}
+\caption{\textbf{Egocentric action recognition performance of baselines and other other SOTA on EPIC-Kitchens.
+%validation set.
+} We report the top-1 accuracy for verb, noun, and action (\%).}
+% xp: input resolution of x $\times$ x.
+\label{action_recognition_main_table}
+\vspace{-0.05em}
+\end{table}
+
+\begin{table}[!t]
+\centering
+% \tiny
+\resizebox{\columnwidth}{!}{
+\begin{tabu}{l|cccc}
+\hline
+\textbf{Method} & \textbf{mAP}$\uparrow$ & \textbf{GMACs}$\downarrow$ & \textbf{Params (M)}$\downarrow$ & \textbf{Energy (J)}$\downarrow$ \\ \hline
+% DoA  \cite{tourbabin2019direction}                                 & 52.62                                 &                                    &                                               &                                     \\
+% DPT \cite{ranftl2021vision}                                  & 61.66                                  &                                    &                                               &                                     \\
+% MRC \cite{jiang2022egocentric}                                  & 64.24                                  &                                    &                                               &                                     \\
+% BAVNet \cite{wu2021binaural}                               & 60.75                                 &                                    &                                               &                                     \\
+
+% \rowfont{\color{lightgray}}
+% TalkNet \cite{tao2021someone}                              & 69.13                                 &   3.17                                 &      15.7                                         &   0.518                                  \\
+
+% BPN  \cite{murdock2024self}                                 & 75.22                                 &                                    &                                               &                                     \\
+% \rowfont{\color{lightgray}}
+% AVLN \cite{murdock2024self}                                 & 85.11                                 &                                    &                                               &                                     \\
+% MAVSL_{\text{Spec}}  \cite{jiang2022egocentric}                       & 85.49                                 &                                    &                                               &                                     \\
+\rowfont{\color{lightgray}}
+MAVSL\textsubscript{\text{C+E}} \cite{jiang2022egocentric}                         & 86.32                                  & 6.852                                   &   16.13                                            &  0.698                                   \\
+
+
+
+
+% \midrule
+% \rowcolor[HTML]{E0E0E0}
+% \multicolumn{5}{c}{\textit{Efficiency driven models}}\\
+% \midrule
+
+% \rowfont{\color{lightgray}}
+% ASC \cite{alcazar2020active}                               &      65.68                            &        6.52                            &        23.0                                       &    0.728                       
+% \\
+
+% \rowfont{\color{lightgray}}
+% MAAS \cite{alcazar2021maas}                               &     66.92                             &        10.53                            &       23.0                                        &   0.716                        
+% \\
+
+% \rowfont{\color{lightgray}}
+% Spell \cite{min2022learning}                               &      71.04                            &       57.26                             &        23.5                                       &    0.682                       
+% \\
+
+\rowfont{\color{lightgray}}
+LocoNet \cite{wang2024loconet}                               &   71.83                               &   3.364                                 &   34.30                                            &       1.104                    
+\\
+
+
+\rowfont{\color{lightgray}}
+Sync-TalkNet \cite{wuerkaixi2022rethinking}                               &  65.86                                &    3.788                                &     32.91                                          &   0.985                        
+\\
+\rowfont{\color{lightgray}}
+ASD-Trans \cite{asd-transformer}                               &  70.13                                &    3.621                                &    15.03                                           &    0.482                       
+\\
+\rowfont{\color{lightgray}}
+LW-ASD  \cite{liao2023light}                               & 71.60                                  &  1.280                                  &  5.36                                             &   0.145                        
+\\
+
+\hline
+
+ListenToLook \cite{listentolook} & 71.28 & 12.452 & 17.34 & 1.032\\
+
+AdaMML \cite{adamml} & 76.90 & 10.681 & 13.61 & 0.913 \\
+
+VS-VIO \cite{yang2022efficient} & 72.31 & 7.873 & 5.97 & 0.266\\
+
+% [-1.5ex]
+
+% \multicolumn{5}{}{\dotfill} \\[-0.75ex]
+\hline
+
+MUST   \cite{swl}                               & \textbf{89.88}                                 &   0.642                                 &    2.17                                           &    0.029                       
+\\ 
+
+\hline
+
+
+\ourapproach w/o TeMPLe & 78.59 & 0.077 & 0.36 & 0.003\\
+
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach}                                  &    \underline{89.74}                              &  \textbf{0.070}                                  &     \textbf{0.39}                                          &   \textbf{0.003}                                  \\ 
+% \hline
+% Oracle                                & \textbf{91.03}                                 &      -                              &  -                                             &          -                           \\ 
+\hline
+\end{tabu}
+}
+\vspace{-0.05in}
+
+\caption{\textbf{Performance of active speaker localization on EasyCom.} We compare the mAPs (in \%) of various baselines in the visual field of view. Most of these tests use 4-channel audio. \ourapproach can dynamically choose optimal number of channels.}
+\label{asl_main}
+\vspace{-1em}
+\end{table}
+
+\begin{figure*}[!t]
+% \centering
+% \twocolumn[{
+% \renewcommand\twocolumn[1][]{#1}%
+  \begin{minipage}[b]{0.68\linewidth}
+    \centering
+    \renewcommand{\arraystretch}{1.05}
+    \resizebox{\textwidth}{!}{
+    \begin{tabular}{l|c|c|c|c|c|c|c|c|c|c}
+    \hline
+    \multirow{2}{*}{\textbf{Method}} & \multicolumn{3}{|c|}{Gaze} & \multicolumn{3}{|c|}{Orientation} & \multicolumn{3}{|c|}{Trajectory} & \multirow{2}{*}{Energy (J) $\downarrow$}\\
+    \cline{2-10}
+    & $T_{300 \mathrm{~ms}}$ & $T_{500 \mathrm{~ms}}$  & $T_{700 \mathrm{~ms}}$  & $T_{300 \mathrm{~ms}}$  & $T_{500 \mathrm{~ms}}$  & $T_{700 \mathrm{~ms}}$  & $T_{300 \mathrm{~ms}}$  & $T_{500 \mathrm{~ms}}$  & $T_{700 \mathrm{~ms}}$ & \\
+     \hline
+    % \rowfont{\color{lightgray}}
+    \demph{MultitaskGP \cite{gardner2018gpytorch}} & \demph{11.42}  & \demph{15.59} & \demph{18.40} & \demph{\underline{4.70}} & \demph{9.28} & \demph{12.27} & \demph{13.75} & \demph{17.86} & \demph{20.02} & \demph{0.056} \\
+     % $\mathrm{MuST}_{\mathcal{AV}}$ & 12.26 & 14.48 & 16.59 & 5.68 & 8.28 & 10.75 & 92.38 & 92.46 & 92.71 \\
+     
+     % $\mathrm{MuST}_{\mathcal{B}}$ & \underline{8.78} & 11.98 & 14.65 & 5.02 & 7.65 & 10.18 & \underline{9.77} & \underline{12.04} & \underline{13.48} \\
+     
+     % $\mathrm{MuST}_{\mathcal{VB}}$ & 8.92 & \underline{11.96} & \textbf{14.57} & 4.82 & 7.40 & 9.91 & 10.05 & 12.36 & 13.90 \\
+    
+    % \rowfont{\color{lightgray}}
+    \demph{GazeMLE \cite{li2021eye}} & \demph{10.74}  & \demph{14.37} & \demph{18.14} & \demph{4.68} & \demph{9.11} & \demph{12.03} & \demph{14.33} & \demph{16.02} & \demph{18.64} & \demph{1.371}\\
+    
+    % \rowfont{\color{lightgray}}
+    \demph{GLC \cite{lai2022eye}} & \demph{10.21}  & \demph{14.66} & \demph{17.80} & \demph{4.76} & \demph{8.98} & \demph{11.70} & \demph{13.15} & \demph{15.39} & \demph{17.41} & \demph{0.972}\\
+    
+    % \rowfont{\color{lightgray}}
+    % DFG \cite{zhang2017deep} & 9.82 & 13.36 & 16.91 & 5.38 & 8.72 & 11.24 & 12.68 & 14.56 & 16.76 & 2.502\\
+    
+    % \rowfont{\color{lightgray}}
+    % CSTS \cite{lai2025listen} & 9.46  & 13.05 & 15.28 & 4.82 & 8.49 & 10.62 & 11.20 & 13.96 & 15.26 & 1.225\\ 
+    
+    \hline
+    
+    ListenToLook \cite{listentolook} & 13.68 & 17.24 & 19.02 & 5.47 & 8.92 & 11.36 & 13.54 & 15.11 & 17.02 & 0.512\\
+    
+    AdaMML \cite{adamml} & 12.16 & 16.70  & 18.31 & 5.41  & 8.76 & 11.24 & 13.27 & 14.10  & 16.28 & 0.296\\
+    
+    VS-VIO \cite{yang2022efficient} & 14.83 & 19.27 & 20.54 & 8.41 & 12.44 & 13.19 & 15.71 & 16.92 & 18.53 & 0.097\\
+    % [-1.5ex]
+
+    % \customdottedline [-0.75ex]
+    \hline
+     
+    $\mathrm{MuST}_{\mathcal{AVB}} \cite{swl}$ & \underline{9.17} & \underline{12.15} & 14.75 & 4.78 & \textbf{7.36} & \textbf{9.90} & 9.96 & 12.38 & 13.95 & 0.029\\
+
+    \hline
+
+    \ourapproach w/o TeMPLe & 10.95  & 14.69 & 16.18 & 5.20 & 7.88 & 10.81 & 11.50 & 13.66 & 12.98 & 0.003\\
+     % $\mathrm{MuST}_{\mathcal{AVB}-singletask}$ & 9.19 & 12.35 & 15.02 & 5.02 & 7.74 & 10.28 & 10.08 & 12.53 & 14.03 \\
+     \rowcolor[HTML]{e7fae6}
+    \textbf{\ourapproach} & \textbf{8.53} & \textbf{11.93} & \textbf{14.58} & \textbf{4.61} & \underline{7.39} & \underline{9.91} & \textbf{9.58} & \textbf{11.97} & \textbf{13.36} & \textbf{0.003} \\
+    \hline
+    \end{tabular}
+    }
+    \vspace{-0.05in}
+    \captionof{table}{\textbf{Comparison of behavior anticipation errors on the AEA Dataset.} The energy values (in J) are reported by aggregating over three time windows ($T_{300 \mathrm{~ms}}$, $T_{500 \mathrm{~ms}}$, and $T_{700 \mathrm{~ms}}$).}
+    \label{behaviour_aea_main}
+    \end{minipage}   
+    \hspace{0.01\textwidth}
+    \begin{minipage}[b]{0.31\linewidth}
+        \centering
+        \renewcommand{\arraystretch}{1.28}
+        \resizebox{\textwidth}{!}{
+        \begin{tabular}{cc|cc|cc}
+        \hline
+        \multirow{2}{*}{\textbf{$\lambda_{K}$}} & \multirow{2}{*}{\textbf{$\gamma$}} &
+        \multicolumn{2}{c|}{\textbf{AR}} & \multicolumn{2}{c}{\textbf{ASL}} \\
+        \cline{3-6}
+        & & \textbf{Acc.}$\uparrow$ & \textbf{GMACs}$\downarrow$
+        & \textbf{mAP}$\uparrow$ & \textbf{GMACs}$\downarrow$ \\ \hline    [0, 0, 0]                               &   0                               &   56.99                                 &   13.68   &  89.77   & 0.391                                                                     \\
+        % \hline
+        
+      [1, 1, 1]   & 1                                 & 56.27                                   &   9.23  &  89.48   & 0.102                                                                       \\
+        
+        % Heuristic based                                   &                                  &                                    &                                               &                                     
+        %                     \\ 
+       [1, 0.05, 0.03]        & 1                                 & 56.83                                   &  7.67      &  89.76  &  0.092                                                  \\ 
+        \rowcolor[HTML]{e7fae6}
+        \textbf{[1, 0.05, 0.03]}                                & \textbf{10}                                 &   \underline{56.74}                                 &  \textbf{7.14}  & \underline{89.75}   & \textbf{0.070}                                                                           \\ \hline
+        \end{tabular}
+        }
+        \captionof{table}{\textbf{Ablation on modality usage on AR and ASL.} We compare the performance and efficiency across modality usage on \ourapproach. Values of $\lambda_{K}$ are in the format [Visual, Audio, Behavior].}
+        \label{modality usage results}
+      \end{minipage}
+\vspace{-1em}
+\end{figure*}
+
+
+% \vspace{1mm}
+\vspace{0.05in}
+
+\customsubsubsection{Action Recognition.} 
+% \vspace{-2mm}
+Given a crop of untrimmed video $\mathcal{V}$ and its corresponding action label $\{\mbf v_i, \y_i\}_{i=1}^D$, we aim to perform action recognition by processing the minimum number of frames. We leverage $\mathcal{A}$ to help identify potential regions of interest. This module consists of three main components: 
+% \textit{i)} a frame sampling policy $\policy$, 
+\textit{(i)} an audio feature extraction module $g_{\mathcal{A}}(\mathcal{A})$, \textit{(ii)} a multi-head attention recurrent CNN handshaking module, and \textit{(iii)} LSTM layers.
+
+
+
+
+\cref{main_diagram} illustrates that our audio guidance strategy determines three most salient regions (\textcolor{red}{red} dotted lines) from each of which one representative frames are chosen at $t$, $t+k_1$ and $t+k_2$ respectively. The extracted audio feature is processed by a sequence of multi-head attention $m_i$ and recurrent CNN layers $r_i$. We perform handshaking between the corresponding layers by learning learnable parameters $\rho_i$. We claim that although audio semantic information is captured by the multi-head attention layers, we need a separate time-aware module to encode temporal information. Given an intermediate latent audio feature, a single self-attention \cite{transformers} operation consist of $\bm{Q} = \bm{W}^q \bm{f}$, $\bm{K} = \bm{W}^k \bm{f}$, $\bm{V} = \bm{W}^v \bm{f}$: $\text{\textbf{\textit{Attention}}}(\bm{Q}, \bm{K}, \bm{V}) = \text{\textbf{\textit{Softmax}}}\left(\frac{\bm{Q} \bm{K}^T}{\sqrt{d_k}}\right)\bm{V}$, where $d_k$ is the dimension of the query and key features. To incorporate the additional guidance from recurrent CNN block (RCNN), the input to $i+1^{th}$ layer of RCNN $z_{l+1}^{MH}$ is:
+\vspace{-0.05in}
+\begin{equation}
+    z_{l+1}^{RCNN} = z_{l}^{RCNN} + \rho z_l^{MH}
+    \vspace{-0.03in}
+\end{equation}
+
+Finally, the LSTM layer ingests the temporal information aware audio features to detect the potentially distinct events $\mathcal{E}$ = $\{e_1, e_2, ..., e_n\}$. 
+% $T$ classifiers $\f_t$ and their associated exiting gates $\exit_t$, where $T$ is the number of input frames.
+Given a long untrimmed audio input, we select one frame corresponding to each potential event $e_i$ where $i \in \{1, ..., n\}$ from say a partial sequence $s_{1:t}$, from the video based on the audio guidance:
+\vspace{-0.05in}
+\begin{equation}
+    \s_{1:t} = [\s_{1:t-1}; \s_t], \quad \s_t = \mathcal{A}_{\Pi(t)},
+    \vspace{-0.05in}
+\end{equation}
+where $\s_{1:t-1}$ denotes a partial clip of length $t-1$ and $\s_t$ is a single video frame. The frame level representation is then passed to the recognition module for subsequent processing.
+
+% We use the feature extraction network $\Phi$ to generate independent representation for each frame $\x_t$.
+%Each frame $\x_t$ is independently represented by the feature extraction network $\Phi$. 
+% The frame level representation, $\z_t$, is then passed to the recognition module $\f_t$ and its associated gate $\exit_t$.
+
+\vspace{0.05in}
+
+\customsubsubsection{Behavior Anticipation.}
+% \RGnote{Remember to add a para here.}
+We follow a similar set up in behavior anticipation task as ASL. Following \cite{swl} we consider three different directional behaviors of the wearer, i.e., eye gaze, head orientation, and motion trajectory which we collectively term as behavioral information $\mathcal{B}$. The action space for policy learning remains the same as \cref{asl_policy}.    
+
+
+% Our audiovisual model without previous gaze context displays compelling performance in gaze anticipation task but is poor at predicting future head trajectories. Such tendency suggests that gaze can be anticipated from current audio-visual observations to
+% a meaningful extent without previous behavioral context. Different sets of input modalities are often more proficient for a specific task than others. 
+
+
+\vspace{1mm}
+\customsubsubsection{Policy Objective.}
+During training, we minimize the following loss to encourage the optimal balance between performance and efficiency:
+\vspace{-0.06in}
+\begin{equation}
+% \begin{split}
+\label{eq:loss}
+    \mathbb{E}_{(\mathcal{M},y)\sim \mathcal{D}_{train}}\left[-y\log(\mathcal{P}(\mathcal{M}; \Theta)) + \sum\limits_{k=1}^{K} \lambda_k \mathcal{C}_k\right]
+  % \end{array}
+  % \right.
+% \end{split}
+\vspace{-0.06in}
+\end{equation}
+where $\mathcal{P}(\mathcal{M}; \Theta)$ and $y$ represent the prediction and ground truth label of the training multimodal input stream $\mathcal{M}$. This component is replaced by task-specific objectives from CFD module during stage 3 of training. Here, $\lambda_k$ represents the cost associated with processing $k$-th modality or segments. Similarly, $U_k$ represents the decision policy for $k$-th modality or segment and $\mathcal{C}_k=(\dfrac{|U_k|_0}{C})^2$ measures the fraction of segments that selected modality $k$ out of total $C$ video segments; when a correct prediction is produced. We penalize incorrect predictions with $\gamma$, which including $\lambda_k$ controls the trade-off between efficiency and accuracy. 
+
+\begin{table}[!t]
+\resizebox{0.48\textwidth}{!}{
+\begin{tabular}{l|cll}
+\hline
+\multicolumn{1}{l|}{\textbf{Modality}} & \multicolumn{1}{c}{\begin{tabular}[c]{@{}c@{}}\textbf{Policy} \\ \textbf{driven?}\end{tabular}} & \multicolumn{1}{c}{\textbf{mAP}$\uparrow$} & \multicolumn{1}{c}{\textbf{GMACs}$\downarrow$} \\ \hline
+Head Pose (HP) -only                       &               \textcolor{OrangeRed}{\ding{55}}                              &  45.36                                &   0.014                                 \\
+Audio (1 channel)                      &               \textcolor{OrangeRed}{\ding{55}}                              &  64.78                                &  0.032                                  \\
+Audio (4 channels)                      &               \textcolor{OrangeRed}{\ding{55}}                              &  81.27                                &  0.039                                  \\
+Audio (4 channels) + HP                             &       \textcolor{OrangeRed}{\ding{55}}                                         &   83.22                               &  0.048                                  \\
+Audio (4 channels) + Visual             &     \textcolor{OrangeRed}{\ding{55}}                                           &   83.44                               & 0.131                                   \\
+Audio (4 channels) + Visual + HP        &       \textcolor{OrangeRed}{\ding{55}}                                         &  88.07                                &  0.148                                  \\
+
+% Audio (2 channels) + HP                 &       \textcolor{OrangeRed}{\ding{55}}                                         &                                  &                                    \\ 
+\hline
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach}                                   &      \textcolor{ForestGreen}{\ding{51}}                                       &     \textbf{89.74}                             &   \textbf{0.073}                                \\ \hline
+\end{tabular}
+}
+\vspace{-0.05in}
+\caption{\textbf{Effect of choice of modalities.} We systematically study the effect of various combinations of constituent modalities (visual, multi-channel audio, etc.) for ASL on the EasyCom dataset.}
+\label{choice_of_modality}
+% \vspace{-1em}
+\end{table}
+
+\vspace{0.05in}
+
+\begin{table}[!t]
+\centering
+\tiny
+\resizebox{0.48\textwidth}{!}{
+\begin{tabular}{l|ccc}
+\hline
+\textbf{Method} & \textbf{mAP}$\uparrow$ & \textbf{GMACs}$\downarrow$ & \textbf{ Params (M)}$\downarrow$ \\ \hline
+CFD + random policy                                   &  67.41                                &   0.089                                 &   0.36                                                                              \\
+% \hline
+% Stage 1 (CFD only)                                    &  78.59                                &  0.077                                  &   0.36M                                                                               \\
+
+CFD + Heuristics                                   &        65.88                          &     1.742                         & 0.36                                
+\\
+\hline
+                     
+Stage 1 + Stage 2                                 &  83.64                                &  0.073                                  &    0.38                                                            \\ 
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach (up to stage 3)}                                & \textbf{89.74}                                 & \textbf{0.073}                                   &   \underline{0.38}                                                                               \\ \hline
+\end{tabular}
+}
+\caption{\textbf{Training stages ablation.} We ablate different training stages to compare their contributions on ASL. \ourapproach achieves best performance when joint training is employed.}
+\label{training stage ablation}
+\vspace{-1em}
+\end{table}
+
+% We use these parameters to vary the operating point of our model, allowing different models to be trained depending on the target budget constraint. While the first part of the Equation~\ref{eq:loss} represents the standard cross-entropy loss to measure the classification quality, the second part drives the network to learn a policy that favors selection of modality that is computationally more efficient in recognizing videos (e.g., processing RGB frames requires more computation than the audio streams). 
+
+
+% \mathcal{C}_k = \left\{ \begin{array}{ll}
+%     (\dfrac{|U_k|_0}{C})^2 & \text{if correct} \\
+%     \gamma & \text{otherwise}
+
+
+
+
+\subsection{Combined Training}
+\label{combined_training}
+The final stage involves full finetuning of both $\Pi$ and $\Phi$ (\cref{main_diagram}).
+% the entire pipeline by performing joint training of the distillation module (\cref{distillation}) and the policy module (\cref{policy_learning}). This facilitates better integration of the components trained in the first two stages to enhance the overall performance.    
+Let $\Theta=\{\theta_{\Phi}, \theta_{LSTM},\theta_{{FC}_1},...,\theta_{{FC}_{K}},$ $\theta_{\chi_1},...,\theta_{\chi_{K}}\}$ denote the total trainable parameters in our framework, where $\theta_{\Phi}$: parameters in the distillation module, $\theta_{LSTM}$: parameters of LSTM used in the policy network respectively. $\theta_{{FC}_1},...,\theta_{{FC}_{K}}$: parameters of the FC layers that generate policy logits from the LSTM hidden states and $\theta_{\chi_1},...,\theta_{\chi_{K}}$ represent the parameters of $K$ sub-networks that are jointly trained for various AV tasks. Hence, the overall objective function is:
+\vspace{-0.05in}
+\begin{equation}
+    \mathcal{L}_\Theta = \eta_1 \mathcal{L}_\Pi + \eta_2 \mathcal{L}_\Phi,
+\label{eq:policy_distillation_loss}
+    \vspace{-0.05in}
+\end{equation}
+where $\eta_1$, $\eta_2$ are weight factors of the policy and distillation modules respectively (ablations on $\eta$ are in supplementary). 
+
+% Please add the following required packages to your document preamble:
+% \usepackage[table,xcdraw]{xcolor}
+% Beamer presentation requires \usepackage{colortbl} instead of \usepackage[table,xcdraw]{xcolor}
+
+\section{Experiments}
+% \vspace{-0.05in}
+
+
+% \subsection{Experimental Setup}
+
+% \RGnote{Datasets, metrics, and implementation details can be further condensed and some parts can get moved to Supp.}
+
+\customsubsection{Datasets.}
+% \vspace{0.05in}
+
+\noindent{\textbf{EPIC-Kitchens \cite{epickitchens}}}: Contains 100 hours of egocentric videos capturing daily activities in kitchen environments. It consists of 89,977 segments of fine-grained actions. Following \cite{tim, omnivore} we directly predict the action out of 3,806 classes present in the train and validation set.
+
+\noindent{\textbf{EasyCom \cite{easycom}}}: Consists of egocentric conversations for augmented reality applications, with a total of 380K video frames and their corresponding sensory inputs such as pose and multichannel audio.
+
+% Due to the highly noisy nature of audio streams from the microphone array and frequent self motion, the dataset covers various challenges in egocentric multi-speaker conversations. We focus on active speaker localization as one of the most common egocentric audio-visual localization tasks.
+\noindent{\textbf{Aria Everyday Activities (AEA) \cite{lv2024aria}}}: Contains diverse egocentric videos capturing daily activities, e.g., cooking, chatting comprising 143 recordings from 5 environments. %Anticipating the wearer's behaviors, including eye gaze, head orientation, and motion trajectory, is crucial for egocentric user understanding.
+
+% and has applications in assistive systems for augmented or mixed reality scenarios. Following \cite{swl} we adapt the suite of tasks for holistic egocentric behavior anticipation with AEA.
+
+
+% \begin{table}[!t]
+% \tiny
+% \centering
+% \resizebox{\columnwidth}{!}{
+% \begin{tabular}{l|cccc}
+% \hline
+% \multicolumn{1}{l|}{\textbf{Model}} & \multicolumn{1}{c}{\textbf{Verb}$\uparrow$} & \multicolumn{1}{c}{\textbf{Noun}$\uparrow$} & \multicolumn{1}{c}{\textbf{Action}$\uparrow$} & \multicolumn{1}{c}{\textbf{GMACs}$\downarrow$} \\ \hline
+% Random frame                 & 69.39                             & 60.86                             & 48.63                               & 7.14                              \\
+
+% First frame                  & 70.46                             & 61.63                             & 52.25                               & 7.14                              \\
+
+% Middle frame                 & 73.14                             & 64.06                             & 52.98                               & 7.14                              \\
+
+% All frames                   & \textbf{77.03}                             & \textbf{66.96}                             & \textbf{56.97}                               & \underline{16.51}                              \\
+%  \hline
+% \rowcolor[HTML]{e7fae6}
+% \textbf{\ourapproach}                     & \underline{76.65}                             & \underline{66.83}                             & \underline{56.74}                               & \textbf{7.14}                              \\ \hline
+% \end{tabular}
+% }
+% \caption{\textbf{Effect of visual frame selection strategy.} We compare the performance under different modes of key frame selection for action recognition task on Epic-Kitchen dataset.}
+% \label{epic_kitchens_ablations}
+% \end{table}
+
+
+% \\
+% \input{tables/00_epic_kitchen_main_result}
+% \input{tables/01_epic_kitchen_ablation}
+% \input{tables/02_asl_main_result}
+% \input{tables/03_asl_ablation}
+% \input{tables/08_model_ablation_training_stages}
+% \input{tables/09_loss_ablations}
+% \input{tables/10_behaviour_aea_main}
+% \input{tables/11_modalities_processing}
+
+% \input{tables/05_perception_test_action}
+% \input{tables/06_perception_test_sound}
+% \input{tables/07_perception_test_ap}
+
+\noindent{\textbf{Evaluation Metrics.}}
+To measure action recognition performance, we report per-video top-1 accuracy on the validation set. For ASL task, we report mean Average Precision (mAP) values. While to evaluate localization performance, we report Mean Angular Errors (MAE) of behaviors.
+
+\noindent{To benchmark efficiency, we measure computational cost with GMACs, Energy and \# parameters following \cite{egoexo4d} during inference. We defer further details to supplementary.}
+
+% action recognition
+% To measure action recognition performance, we report the per-video top-1 accuracy on the validation set. We densely sample clips from each video and average their predictions to compute accuracy.  
+
+
+% ASL
+% We follow prior works’ \cite{swl, jiang2022egocentric} experimental settings  for a fair comparison and report the mean average precision (mAP), which captures both spatial and temporal localization of speech activity inside the camera’s FOV. The mAP scores of all models are computed by pooling the maximum logit value within the corresponding head bounding boxes. The Oracle comparison is obtained leveraging close microphone recordings from the other participants to detect speech activity from cleaner near-field audio.
+
+% Our goal is to anticipate future behaviors in various reaction times (300/500/700ms) given the current audio-visual observations and previous behavioral contexts. To evaluate localization performance, we use Mean Angular Errors (MAE) of behaviors by comparing the argmax coordinate of the model’s prediction with ground truth
+% behaviors following \cite{swl}.
+
+
+
+%\vspace{-1mm}
+
+
+
+% We train each model for 100 epochs, usingAdamW \cite{loshchilov2017decoupled} with a batch size of 64 and a weight decay of $1e-4$. A linear learning rate warm-up is applied for the first two epochs, starting from $1e-6$ to a target learning rate, and we use a cosine learning rate scheduler. We set the loss weight $\lambda$ to 0.3.
+
+% \textcolor{red}{complete this}
+
+\vspace{1mm}
+
+\customsubsection{Baselines}
+% \RGnote{Metrics can be moved to this subsection. After describing the baselines for each task, briefly mention the metrics used for evaluation. Details can refer to Supp.}
+
+% \RGnote{We need to compare with those efficiency-oriented baselines, those distillation only or policy only method. Our in house baselines. I still strongly feel that there is not much point in detailing these state-of-the-art baselines for each task. Our goal is to make an existing model much more efficient while preserving its performance uisng EgoAdapt. Some baselines in Analysis should belong to this section.}
+
+% \subsubsection{Task agnostic baselines} 
+We compare our method against \cite{listentolook, swl, yang2022efficient}, which are equipped with multimodal policy learning or distillation. We also design a baseline by removing the policy learning module \ourpolicy from \ourapproach. We suitably adapt these for all three tasks to serve as baselines.
+
+\noindent{\textbf{Listen to Look \cite{listentolook}}}: uses the audio-based feature distillation module originally for video action recognition.    
+
+
+\noindent{\textbf{AdaMML \cite{adamml}}}: introduces an adaptive multimodal learning framework with a dynamic model, designed to efficiently handle varying inputs in real-time applications.
+% It proposes a dynamic model that adapts to varying input modalities, optimizing the learning process.
+
+\noindent{\textbf{VS-VIO \cite{yang2022efficient}}}: presents a framework that improves odometry performance by dynamically selecting relevant visual modalities in conjunction with inertial data. 
+
+
+\noindent{\textbf{\ourapproach w/o \ourpolicy}}: We eliminate the policy learning module and only evaluate against the CFD module.
+
+\begin{figure*}[!t]
+% \centering
+% \twocolumn[{
+% \renewcommand\twocolumn[1][]{#1}%
+  \begin{minipage}[b]{0.32\linewidth}
+    \centering
+    %.{-1.0em}
+        
+		\includegraphics[height=0.55\linewidth,width=\linewidth]{figures/EgoAdaptBubble2_nobg_AR.png}
+        \vspace{-0.1in}
+		\caption{\textbf{Acc. vs. log(Energy), size $\propto$ params for AR.} \ourapproach shows best-to-comparable performances with least compute when compared to SOTA methods.}
+        \label{fig:efficiency_label_AR}
+    \end{minipage}   
+    \hspace{0.01\textwidth}
+    \begin{minipage}[b]{0.32\linewidth}
+    \centering
+    %.{-1.0em}
+        
+		\includegraphics[height=0.6\linewidth,width=\linewidth]{figures/EgoAdaptBubble2_nobg_ASL.png}
+\vspace{-0.1in}
+		\caption{\textbf{mAP. vs. Energy for different variants of \ourapproach, size $\propto$ memory for ASL.} \ourapproach shows comparable performance even with 0.4M parameters.}
+        \label{fig:efficiency_label_ASL}
+    \end{minipage} 
+    \hspace{0.01\textwidth}
+    \begin{minipage}[b]{0.33\linewidth}
+        \centering
+        % % .{-15mm}
+        \renewcommand{\arraystretch}{1.8}
+        \resizebox{\linewidth}{!}{
+    
+        \begin{tabular}{ccc|cc}
+        \hline $\mathcal{L}_{\mathrm{KD}}$ & $\mathcal{L}_1$ & $\mathcal{L}_{\mathrm{GT}}$  &EK-100 (acc) $\uparrow$ & EC (mAP) $\uparrow$ \\ \hline
+        
+       \textcolor{OrangeRed}{\ding{55}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}}  & 50.06  & 80.54 \\
+        
+        \textcolor{ForestGreen}{\ding{51}} & \textcolor{OrangeRed}{\ding{55}} & \textcolor{ForestGreen}{\ding{51}} & 52.80  & 84.23 \\
+
+        % \hline
+        \rowcolor[HTML]{e7fae6}
+        
+        \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}}  & \textbf{56.74}  & \textbf{89.74} \\
+
+        % \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textbf{56.74}  & \textbf{89.74} \\
+
+        % \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}}  & \textbf{56.74}  & \textbf{89.74} \\
+        
+        \hline
+        \end{tabular}
+        }
+        % .{-3.0mm}
+        \vspace{-0.05in}
+
+        \captionof{table}{\textbf{Ablation study of different loss components.} We compare the effect of different distillation and policy learning losses and report their performances on the corresponding datasets. EC: EasyCom, EK-100: EPIC-Kitchens-100.}
+    \label{tab:loss_ablations}
+      \end{minipage}
+\end{figure*}
+
+% AR qualitative results
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/ek_qual_main_3.png}
+    \vspace{-0.1in}
+    \caption{\textbf{Qualitative examples of egocentric action recognition on EPIC-Kitchens.} The \textcolor{ForestGreen}{green} and \textcolor{red}{red} boxes represent correct and incorrect predictions, respectively. \ourapproach picks the most informative frame to predict the `Noun' classes, which is subsequently used to predict the action.}
+    \label{fig:qual_ar_ek}
+    \vspace{-2mm}
+\end{figure*}
+
+
+% \vspace{0.05in}
+
+
+% \subsubsection{Task specific baselines}
+
+% \noindent{\textbf{Egocentric Active Speaker Localization.}}
+
+\noindent{\textbf{Task Specific Methods.}} We compare our method against existing ASL methods \cite{jiang2022egocentric} and adapt SOTA active speaker detection models \cite{liao2023light, wuerkaixi2022rethinking, wang2024loconet, asd-transformer}. For AR, we compare with \cite{kazakos2019epic, adafuse, kondratyuk2021movinets, ego-only}. For behavior anticipation, we adapt \cite{gardner2018gpytorch, li2021eye, lai2022eye} due to their strong performance on gaze-related tasks. More exhaustive comparison discussed in Supp. 
+
+
+% We note end-to-end methods \cite{tao2021someone, asd-transformer, wang2024loconet}
+% exhibit fewer FLOPs while maintaining competitive mAP compared to multi-stage methods \cite{min2022learning, alcazar2021maas}. 
+
+% We report the performance of a state-of-the-art audio signal processing method \cite{tourbabin2019direction} visually oriented methods like mouth region classifier \cite{jiang2022egocentric} and Dense Prediction Transformer \cite{ranftl2021vision} and competitive localization frameworks based on
+% LSTM \cite{wu2021binaural} or Transformer \cite{tao2021someone}. We also report more recent frameworks on egocentric audio-visual localization \cite{murdock2024self, jiang2022egocentric} for thorough comparison.
+
+
+
+% \noindent{\textbf{Egocentric AV Action recognition.}} 
+
+% We compare our method against state of the art egocentric action recognition baselines such as M\&M Mix \cite{xiong2022m} and MTV \cite{yan2022multiview} which are trained on additional private datasets \cite{stroud2020learning} which contains 194K hours of 70 million videos while we only use the open-source visual backbone pre-trained with public datasets. The other recent video based baselines are MFormer \cite{patrick2021keeping}, MoViNet-A6 \cite{kondratyuk2021movinets}, MeMViT \cite{wu2022memvit} and Omnivore \cite{omnivore} and audio-visual baselines TBN \cite{kazakos2019epic}, MBT \cite{nagrani2021attention}, MTCN \cite{kazakos2021little}.     
+
+
+% \noindent{\textbf{Egocentric behavior anticipation.}}
+% Most existing works on egocentric gaze modeling target at egocentric gaze estimation rather than anticipation. In order to provide a thorough comparison,
+% in addition to comparing against SOTA egocentric gaze anticipation model \cite{zhang2017deep, swl, lai2025listen}, we also adapt gaze estimation models \cite{lai2022eye, li2021eye}. We also observe that
+% methods originally designed for egocentric gaze estimation still work as strong baselines for the egocentric gaze anticipation task.
+
+% \vspace{0.05in}
+
+
+
+\customsubsection{Main Results}
+
+% \RGnote{Update! }
+
+
+\noindent{\textbf{Comparison with State-of-the-Art Methods.}} \cref{action_recognition_main_table} compares \ourapproach with the SOTA models on EPIC-Kitchens. Our approach outperforms all baselines including the latest efficiency-driven approach Ego-only \cite{ego-only} by 3.35\% on verb, 7.84\% on noun and 4.98 \% on action respectively. We observe that our audio-visual model powered by the joint policy and distillation based training achieves a great balance between accuracy and efficiency by closely emulating teacher model's \cite{tim} performance.
+
+We report the ASL performance of \ourapproach in \cref{asl_main}. Our approach operates at a significantly less compute budget (energy, parameters) yet achieves significant performance gains by outperforming efficiency focused approach LocoNet by 17.91\% on mAP score. Moreover, \ourapproach achieves similar performance as the teacher model (\cite{swl}) by operating at $\sim 82.02\%$ less parameters. 
+
+Similarly, in \cref{behaviour_aea_main}, we note that \ourapproach consumes least energy (aggregated across 3 time windows) among all approaches and achieves best performances by reducing relative MAE score by 18.08\% over SOTA GLC \cite{lai2022eye}.
+
+% \textcolor{red}{LocoNet and GLC aren't baselines anymore.}
+
+
+% \textcolor{red}{update for ASL and Ego behavior}
+
+
+% \noindent{\textbf{Importance of audio previewing.}}
+
+% ASL qualitative results
+\begin{figure*}[t!]
+    \centering
+\includegraphics[width=0.98\textwidth]{figures/SmartEgo-SWL-6figs.png}
+% \vspace{-0.05in}
+    \caption{\textbf{Qualitative examples of ASL on EasyCom.}
+    The \textcolor{red}{red}/\textcolor{blue}{blue} boxes indicate active/non-active speakers, and the red heatmap indicates model prediction. \ourapproach can make correct predictions for scenes with motion blur (col. 4), partial vision (col. 5), and multi-speakers (col. 2, 5) by performing intra-modal (audio channels) and inter-modal selections. The \textcolor{red}{red}/\textcolor{ForestGreen}{green} circles represent the discarded and selected audio channels.}
+    \label{fig:qual_swl}
+    \vspace{-2mm}
+\end{figure*}
+
+% \vspace{0.05in}
+
+\customsubsection{On-Device Results}
+% \textcolor{red}{REPORT ARIA DEVICE SPES RESULTS: SANJOY}
+We report the bit quantization results of the ASL task for both A and AV configurations in \cref{ondevice}. As seen, even the 4-bit model achieves encouraging performance operating at a very low power consumption. The proposed method runs in real-time at over 180 frames per second using a single GTX2080Ti GPU with about 28\% utilization. \ourapproach also has a smaller latency compared to traditional signal processing methods, which require estimating signal statistics over longer windows of time. 
+
+
+\begin{table}[!t]
+\centering
+\tiny
+\resizebox{0.42\textwidth}{!}{
+\begin{tabular}{c|cc|ccc}
+\hline
+\multicolumn{1}{c|}{\multirow{2}{*}{\begin{tabular}{@{}c@{}}
+                   Precision \\
+                   Level
+              \end{tabular}}} & \multicolumn{2}{c|}{Modality}                & \multicolumn{1}{c}{\multirow{2}{*}{mAP $\uparrow$} } & \multicolumn{1}{c}{\multirow{2}{*}{Power (mW) $\downarrow$}} & \multicolumn{1}{c}{\multirow{2}{*}{\begin{tabular}{@{}c@{}}
+                   Exec. \\
+                   Time $\downarrow$
+              \end{tabular}}} \\ \cline{2-3}
+\multicolumn{1}{c|}{}                                  & \multicolumn{1}{c}{A} & \multicolumn{1}{c|}{V} & \multicolumn{1}{c}{}                     & \multicolumn{1}{c}{}                            \\ \hline
+\multirow{2}{*}{4 bit}                                 &    \textcolor{ForestGreen}{\ding{51}}                   &       \textcolor{OrangeRed}{\ding{55}}                 & 77.14                                    & \textbf{7.38}               & \textbf{0.12}                             \\
+                                                       &           \textcolor{ForestGreen}{\ding{51}}            &    \textcolor{ForestGreen}{\ding{51}}                    & 78.92                                    & 9.94      & 0.21                                      \\ 
+                                                       
+                                                       \hline
+\multirow{2}{*}{8 bit}
+% \hline
+
+  &         \textcolor{ForestGreen}{\ding{51}}              &        \textcolor{OrangeRed}{\ding{55}}                 & 80.56                                    & 11.37               & 0.33                            \\
+                                                       &        \textcolor{ForestGreen}{\ding{51}}               &         \textcolor{ForestGreen}{\ding{51}}               & 81.13                                    & 14.90       & 0.42                                    \\ 
+                                                       
+                                                       \hline
+\multirow{2}{*}{16 bit}
+% \hline
+
+&     \textcolor{ForestGreen}{\ding{51}}                  &         \textcolor{OrangeRed}{\ding{55}}                & 84.39                                    & 19.11            & 0.59                               \\
+                                                       &    \textcolor{ForestGreen}{\ding{51}}                   &         \textcolor{ForestGreen}{\ding{51}}               & 85.74                                    & 23.06                 & 0.68                          \\ 
+                                                    
+                                                    \hline
+                                                       \multirow{2}{*}{32 bit}                                &     \textcolor{ForestGreen}{\ding{51}}                  &         \textcolor{OrangeRed}{\ding{55}}                & 83.22                                    & 29.71               & 0.89                            \\
+                                                       &    \textcolor{ForestGreen}{\ding{51}}                   &         \textcolor{ForestGreen}{\ding{51}}               & \textbf{89.74}                                    & 34.39              & 1.00                                            \\ 
+                                                       \hline
+\end{tabular}
+}
+\caption{\textbf{Device realization results on ASL task.} Execution time values are normalized wrt the values of full precision runtime.}
+\label{ondevice}
+\vspace{-4em}
+\end{table}
+
+% \begin{table}[]
+% \begin{tabular}{rlrr}
+% \hline
+% \multicolumn{1}{l}{Bit Quantization}     & Modalities & \multicolumn{1}{l}{mAP} & \multicolumn{1}{l}{Power (mJ)} \\ \hline
+% \multicolumn{1}{r|}{\multirow{2}{*}{4}}  & A          & 77.14                   & 7.38                           \\
+% \multicolumn{1}{r|}{}                    & AV         & 78.92                   & 9.94                           \\ \hline
+% \multicolumn{1}{r|}{\multirow{2}{*}{8}}  & A          & 80.56                   & 11.37                          \\
+% \multicolumn{1}{r|}{}                    & AV         & 81.13                   & 14.90                          \\ \hline
+% \multicolumn{1}{r|}{\multirow{2}{*}{16}} & A          & 84.39                   & 19.11                          \\
+% \multicolumn{1}{r|}{}                    & AV         & 85.74                   & 23.06                          \\ \hline
+% \end{tabular}
+% \end{table}
+
+
+\customsubsection{Analysis}
+
+\noindent{\textbf{Ablation on Modality Usage.}}
+$\lambda$ and $\gamma$ controls the trade-off between accuracy and efficiency. Training without efficiency loss improves the performance slightly but results in much higher compute usage. Using equal cost weights for all modalities by setting $\lambda_i$=1 for $i \in \{1, ...,  K\}$ achieves a slight drop in performance with lesser utilization of cheaper modalities ($\mathcal{A}$, $\mathcal{B}$). Optimal performance is obtained with regulated weighting factors as shown in \cref{modality usage results}.
+
+\noindent{\textbf{Choice of Modalities.}} \cref{choice_of_modality} compares performance of \ourapproach under various modality selection settings. While pose only method that has the least compute requirements, its performance is poor. \ourpolicy helps to learn the optimal balance between performance and efficiency.
+
+\noindent{\textbf{Different Training Strategies.}} \cref{training stage ablation} shows that \ourapproach outperforms various training strategies and also achieves best efficiency results. The heuristic-based approach selects the downstream modalities based on a predefined scheme while random policy implies the modalities are selected randomly -- making \ourpolicy more effective than trivial strategies.
+
+
+
+% \noindent{\textbf{Model components ablations.}} 
+% We ablate different model components and compare results in \cref{training stage ablation} for ASL task. Experimental results demonstrate the distilled model's performance gets significantly boosted by learning the optimal policy. Similarly, the combined training (stage 3) boosts the performance considerably. 
+  
+
+
+
+
+
+\noindent{\textbf{Ablation on Training Losses.}}
+\cref{tab:loss_ablations} ablates different loss components. Training without $\mathcal{L}_{KD}$ leads to the largest performance drop, underlying importance of KD. Performance drop upon eliminating  $\mathcal{L}_{1}$ shows the importance of aligning features from the different modalities.  
+
+
+
+\noindent{\textbf{Efficiency Analysis.}}
+% refer to visualizations and explain here 
+\cref{fig:efficiency_label_AR} shows that \ourapproach achieves better average top-1 acc. for AR task when compared to SOTA model Ego-only \cite{ego-only} with $\sim$ 5x lesser energy in log scale (SOTA models are discussed in supplementary). \cref{fig:efficiency_label_ASL} compares \ourapproach across various model sizes and contrasts them with the teacher. Our final model operates at $\sim$ 5.5x less MACs while achieving almost similar performance -- indicating its superiority.
+
+\vspace{0.05in}
+
+\subsection{Qualitative Results}
+\label{qualitative_results}
+\vspace{-1mm}
+% \RGnote{Doesn't show much of our key idea to present qualitative results in this way... let's discuss.}
+\ourapproach can recognize actions across the two modalities including overlapping events (\cref{fig:qual_ar_ek}). We see consecutive actions are correctly recognized with varying interval lengths, such as the `Turn on Tap' and `Wash Cup' actions. The last section highlights the importance of the joint training stage, where our model improves its performance by combining CFD and \ourpolicy finetuning. 
+
+\cref{fig:qual_swl} underlines the importance of intra-modal policy learning. \ourapproach, selects the salient audio channels to improve the performance compared to distillation-only module. Our model not only selects the optimal audio channels but also efficiently chooses other modalities such as $\mathcal{V}$ and $\mathcal{B}$ to inject spatial reasoning capability.
+% behavior anticipation qual
+
+Similarly, in \cref{fig:qual_aea} the comparison between gaze prediction results indicates how correctly selecting the modalities can improve the future behavior prediction.   
+
+
+
+
+% AEA qualitative results
+\begin{figure}[t!]
+    \centering
+\includegraphics[width=\columnwidth]{figures/AEA_new.png}
+% \vspace{-0.05in}
+    \caption{\textbf{Qualitative examples of egocentric behavior anticipation on the AEA Dataset.} Cross/circle symbols denote previous/anticipated behaviors. Our model reasonably anticipates future behaviors in common scenarios like long-term fixation and human-object interaction.}
+    \label{fig:qual_aea}
+    \vspace{-4mm}
+\end{figure}
+
+
+
+
+
+
+% \begin{figure*}[t]
+%     \centering
+%     \includegraphics[width=0.8\textwidth]{figures/SmartEgo-EK-Qualitative-Results-2.png}
+%     \caption{\textbf{Qualitative results.} ASL results on EasyCom results.}
+%     \label{fig:qual_ek1}
+%     \vspace{-2mm}
+% \end{figure*}
+
+% % \vspace{1mm}
+
+% \begin{figure*}[t]
+%     \centering
+%     \includegraphics[width=0.8\textwidth]{figures/SmartEgo-EK-Qualitative-Results-1.png}
+%     \caption{\textbf{Qualitative results.} ASL results on EasyCom results.}
+%     \label{fig:qual_ek2}
+%     \vspace{-2mm}
+% \end{figure*}
+
+
+
+
+% \begin{figure}[ht]
+% \begin{subfigure}{0.5\textwidth}
+%   \centering
+%   % include first image
+%   \includegraphics[width=.8\linewidth]{figures/SmartEgo-EK-Qualitative-Results-1.png}  
+%   \caption{Put your sub-caption here}
+%   \label{fig:sub-first}
+% \end{subfigure}
+% \begin{subfigure}{0.5\textwidth}
+%   \centering
+%   % include second image
+%   \includegraphics[width=.8\linewidth]{figures/SmartEgo-EK-Qualitative-Results-2.png}  
+%   \caption{Put your sub-caption here}
+%   \label{fig:sub-second}
+% \end{subfigure}
+% \caption{Put your caption here}
+% \label{fig:fig}
+% \end{figure}
+
+\vspace{-1.5mm}
+\section{Conclusion and Future Work}
+\vspace{-1.5mm}
+We presented \ourapproach, a unified fully-differentiable framework that combines policy learning and cross-model distillation, which can effectively adapt to different egocentric perception tasks 
+%by learning suitable policies. In particular, we trained a multi-modal policy network to predict these decisions 
+with the goal of achieving both competitive accuracy and efficiency. Experiments on benchmark datasets for AR, ASL, and BA demonstrate that our model significantly enhances efficiency while still on-par and, in many cases outperforming, the performance of state-of-the-art models. In the future, we plan to investigate how to further generalize our approach for other egocentric tasks such as hand-object interaction and long-term human activity understanding by incorporating more comprehensive action spaces such as optimal spatial resolution, network quantization, \etc. 
+
+\medskip
+
+
+{
+    \small
+    \bibliographystyle{ieeenat_fullname}
+    \bibliography{main}
+}
+
+
+
+\newpage
+
+\appendix
+
+
+
+% \begin{appendices}
+
+\clearpage
+
+\twocolumn[
+    \centering
+    % \Large
+    % \noindent\rule{15cm}{0.6pt}
+    % \begin{center}
+    \Large
+    \hspace{0.1em}%
+    \noindent\rule{15cm}{0.6pt}
+    \textsc{EgoAdapt}: Adaptive Multisensory Distillation and Policy Learning \\ for Efficient Egocentric Perception
+    \\
+    \vspace{0.5em}\textcolor{blue}{Supplementary Material} 
+    % \vspace{1.0em}
+    % \end{center}
+    \noindent\rule{15cm}{0.6pt}
+    \vspace{1.0em}
+]
+
+
+
+\noindent{We add the following details in this supplementary:}
+
+\noindent{\ref{supp_video} Supplementary Video} \\
+\noindent{\ref{implementation_details} Model and Implementation Details} \\
+\ref{more_related_works} More Related Works \\
+\ref{selection_of_frames} Selection of Frames \\
+\ref{other_teachers_comparison} Comparison with Other Teacher Models \\
+\ref{sota_main_paper} Discussions on SOTA \\
+\ref{efficieny_metrics} Details on Efficiency Metrics \\ 
+\ref{noisy_condition} Performance in Noisy Condition\\
+\ref{qualitative_examples} More Qualitative Examples \\
+\ref{occlusion results} Occlusion and Conflicting signals results \\
+\ref{failure_modes} Failure Modes \\
+% \ref{zero_shot_generalizability} Generalizability of \ourapproach to other egocentric tasks \\
+\ref{evaluation_metrics} Details on Evaluation Metrics \\
+\ref{audio_channel_ablations} Ablation on Choice of Audio Channels \\
+\ref{eta_ablations} Model Component Ablations \\
+\ref{distillation_loss_ablations} CFD Loss Ablations \\
+% \ref{flop_energy_discussion} Flop energy discussion \\
+\ref{combined_algorithm} Combined Algorithm
+
+
+
+
+
+
+
+
+\section{Supplementary Video}
+\label{supp_video}
+In our supplementary video, we have a brief overview of \ourapproach outlining all the training stages. We also add illustrative results for egocentric action recognition and active speaker localization tasks.  
+
+
+\section{Model and Implementation Details}
+\label{implementation_details}
+
+% For ASL, we use very lightweight conv-based feature extractor for all modalities, while in action recognition task since the policy is driven by audio previewing we only need a audio encoder comprising a combination of AST and RCNN \cite{rcnn}. The AST is responsible for capturing the global audio features while the RCNN is adept at capturing the local temporal cues. Then we apply two additional FC layers with dimension $2,048$ to concatenate the features from all modalities as the joint-feature for ASL. The hidden dimension of LSTM is set to $256$. We use $K$ parallel FC layers on top of LSTM outputs to generate the binary decision policy for each modality or the chosen frame.
+
+% Since the distillation module is required to handle both image frame based (active speaker localization) and video based (action recognition) tasks we equip the visual modality processing module suitably to the task. For action recognition, the distillation module is modeled after FasterNet \cite{fasternet} while for active speaker localization we employ a transformer based \cite{transformers} model. The multisensory behavioral inputs (headpose, gaze, trajectory). We simply apply late-fusion $\Pi$ with learnable weights over the predictions from each modality to obtain the final prediction. We employ TIM \cite{tim} as the teacher model for the action recognition and MUST for \cite{swl} active speaker localization and behavior anticipation tasks respectively.    
+
+% We set $\alpha = 0.90$ and $\beta = 0.85$ based on validation data. For EpicKitchens, we set $\tau=1.0$ and train for $150$ epochs. For EasyCom we set $\tau=10.0$ and train the model for $50$ epochs. 
+
+% \subsection{Student Network Architecture}
+
+\noindent{\textbf{Active Speaker Localization \& Behaviour Anticipation.}}
+The policy submodule is designed to efficiently process and integrate various data streams by using three lightweight modality encoders, one for video, one for audio, and one for sensor inputs. Each encoder has a compact architecture with $2$ convolutional layers, each followed by a max pooling operation and a ReLU activation. For video and audio encoder, we use $2-$D convolution and MaxPooling layer, whereas $1-$D  convolution and max pool are used for the sensor encoder. The first convolutional layer extracts essential low-level features from the input data, while the subsequent max pooling layer reduces spatial dimensions, thereby enhancing computational efficiency. The second convolutional layer further refines these features, and the ReLU activation introduces the non-linearity needed to capture complex patterns. This streamlined yet effective design enables the policy submodule to rapidly and accurately extract modality-specific features, ensuring that critical temporal and spatial information is retained for downstream decision-making processes regarding "\textit{which modality to use}." We use $K$ parallel FC layers on top of LSTM outputs to generate the binary decision policy for each modality or the chosen frame.
+
+The Student module features $2$ multi-head attention (MHA) layers followed by a fully connected (FC) layer to efficiently capture and synthesize information. In the MHA module, we use $8$ heads.  The MHA layers allow the module to learn complex relationships by focusing on different parts of the input simultaneously, ensuring that various patterns and dependencies are recognized from multiple perspectives. Once these rich, context-aware representations are achieved, the FC layer of dimension $512$ integrates and consolidates the information into a final output, supporting decision-making or subsequent processing tasks. This design not only enhances the model's ability to capture nuanced patterns but also improves performance and efficiency.
+
+\noindent{\textbf{Activity Recognition.}}
+The policy submodule extracts time-aware audio features for action recognition by integrating three processing stages into one cohesive framework. Initially, $3$ multi-head attention layers with $8$ heads, enable the network to focus on different segments of the audio simultaneously, computing relationships between every pair of time steps and yielding refined features that capture global dependencies. These features are then complemented by RCNN layers, which combine convolutional operations to extract local acoustic patterns with recurrent processing to capture short-term dynamics. Each RCNN layer consists of a convolutional layer using a $3\times3$ kernel with $64$ filters, a stride of $1$, and \textit{“same”} padding to maintain spatial dimensions, followed by batch normalization and a ReLU activation. We use bidirectional LSTM with $128$ hidden units as the recurrent layer in RCNN. Information from both the MHA and RCNN layers is shared through a handshaking mechanism that ensures seamless integration of global and local insights. Finally, an LSTM layer of dimension $256$ synthesizes the combined long- and short-term features to determine the region of interest for action recognition accurately.
+
+We follow the FasterNet \cite{chen2023run} architecture as our student model due to its capacity to reduce FLOPS and enhance efficiency. FasterNet is a hierarchical convolutional neural network comprising four stages that employs the Partial Convolution (PConv) operation to minimize computational redundancy and memory access. Each stage initiates with either an embedding or merging layer to downsample spatial dimensions and increase channel depth, followed by stacks of FasterNet blocks. Each FasterNet block first applies a $3\times3$ PConv that selectively processes the input channels, while the remaining channels bypass this operation. Next, a $1\times1$ pointwise convolution (PWConv) expands the channel dimension, and this is immediately followed by Batch Normalization and a ReLU activation function. This architecture, which resembles an inverted residual structure with shortcut connections, is designed to be straightforward, hardware-friendly, and efficient, making it well-suited for rapid inference within computational budgets.
+
+\noindent{\textbf{Teacher Models.}}
+We employ TIM \cite{tim} as the teacher model for the action recognition and MUST for \cite{swl} active speaker localization and behavior anticipation tasks, respectively.    
+
+\noindent{\textbf{Hyper-parameters.}}
+We set $\alpha = 0.90$ and $\beta = 0.85$ based on validation data. For EpicKitchens, we set $\tau=1.0$ and train for $150$ epochs. For EasyCom we set $\tau=10.0$ and train the model for $50$ epochs. 
+
+\section{More Related Works}
+\label{more_related_works}
+
+\noindent{\textbf{Egocentric Video Understanding.}}
+In the field of egocentric video understanding, numerous studies have demonstrated that incorporating additional modalities can greatly enhance performance \cite{zhang2022object, materzynska2020something, egovlpv2, kim2021motion, herzig2022object}. The hypothesis is straightforward: certain actions are more effectively understood through specific modalities. For instance, identifying that a person is `waving their hand' can be determined using motion trajectories alone \cite{materzynska2020something, radevski2021revisiting}. However, these studies assume that all modalities used during training are also accessible during inference and that the computational resources are sufficient to process modalities beyond the RGB frames. Consequently, some work \cite{wang2018videos, nagrani2021attention} have effectively used Faster-RCNN \cite{ren2016faster} and other object detection-specific models at inference time. In contrast, we argue that dynamically computing additional modalities for egocentric video understanding may be impractical. Thus, we propose a distillation and policy learning-based approach that learns how to optimally use various downstream modalities for efficient inference.  
+
+% \noindent{\textbf{Behavior anticipation}}
+
+\noindent{\textbf{Egocentric Action Recognition.}}
+Incorporating contextual information, such as the motions of human body parts and details about active objects, offers a promising approach to egocentric action recognition. Several methods have been developed to leverage hand information, as the actor's hands provide crucial contextual cues \cite{tekin2019h+, kapidis2019multitask}. Some studies \cite{huang2020mutual, min2021integrating} have addressed action recognition by incorporating information about the actor's gaze, focusing on where they look during actions. Given that many actions in first-person videos involve interactions between the actor and objects, various methods have been developed to leverage information about the active objects \cite{fathi2013modeling, liu2017jointly}. Similar to our approach, several existing methods \cite{dessalene2021forecasting, li2015delving, zhou2016cascaded} integrate multiple types of contextual information for this task. While feature fusion is a promising strategy for boosting recognition performance, the associated increase in computational costs (e.g., larger model size) during inference is often overlooked. In contrast, our method learns to optimally use resources without compromising performance during inference.
+
+
+\noindent{\textbf{Multi-modal Learning.}} 
+Multimodal learning, in contrast to traditional single-modality approaches \cite{vdesirr, maw}, has made significant strides in areas such as cross-modal generation \cite{adverb, melfusion, foleygen, tang2024codi, magnet}, audio-visual representation learning \cite{listentopixel, audvisum, gao2024audio, sudarsanam2025representation}, multimodal large language models \cite{aurelia, meerkat, avtrustbench, vistallm}, and cross-modal integration \cite{apollo, intentometer, vlmnav, safari, volta, egovlpv2}. Recent studies have advanced cross-modal generation by utilizing visual and/or language context to produce coherent, complex audio \cite{adverb, melfusion}. Work on active audio-visual separation and embodied agents emphasizes the significance of motion and egocentric perception in developing robust representations. These concepts naturally extend to audio-visual LLMs \cite{vlmnav, avnav}, where perceptually grounded models engage with dynamic environments. In vision-language integration, recent research highlights the effectiveness of alignment across modalities \cite{apollo}. Collectively, these efforts illustrate the importance of dynamic, embodied perception in creating versatile multimodal systems.
+
+% \noindent{\textbf{AV egocentric tasks}}
+
+
+\begin{table*}
+\tiny
+\centering
+\resizebox{0.68\textwidth}{!}{
+\begin{tabular}{l|cccc}
+\hline
+\multicolumn{1}{l|}{\textbf{Model}} & \multicolumn{1}{c}{\textbf{Verb}$\uparrow$} & \multicolumn{1}{c}{\textbf{Noun}$\uparrow$} & \multicolumn{1}{c}{\textbf{Action}$\uparrow$} & \multicolumn{1}{c}{\textbf{GMACs}$\downarrow$} \\ \hline
+Fixed stride sampling & 72.32 & 59.25 &  46.81 & 7.14 \\
+Random frame                 & 73.93                             & 60.86                             & 48.63                               & 7.14                              \\
+
+First frame                  & 76.16                             & 61.63                             & 52.25                               & 7.14                              \\
+
+Middle frame                 & 76.24                             & 64.06                             & 52.98                               & 7.14                              \\
+
+
+
+
+All frames                   & \textbf{76.84}                             & \textbf{66.96}                             & \textbf{56.97}                               & \underline{16.51}                              \\
+ \hline
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach}                     & \underline{76.65}                             & \underline{66.83}                             & \underline{56.74}                               & \textbf{7.14}                              \\ \hline
+\end{tabular}
+}
+\caption{\textbf{Effect of visual frame selection strategy.} We compare the performance under different modes of key frame selection for action recognition task on Epic-Kitchens dataset.}
+\label{frame_selection_results}
+\end{table*}
+
+\section{Selection of Frames}
+\label{selection_of_frames}
+\cref{frame_selection_results} compares the performance under different frame selection strategies. Upon randomly selecting a frame 
+from potentially distinct activity regions (as determined by previewing audio) results in much inferior `Noun' detection performance which subsequently results in poor action recognition results. Similar performances are observed when the \emph{first} and \emph{middle} frames are chosen while there is a slight improvement in performance when all the underlying frames are chosen within a region of interest albeit at a much higher compute cost. We note, that \ourapproach can achieve a great balance between performance and efficiency by optimally choosing the most informative frame.    
+
+
+
+
+
+\section{Comparison with Other Teacher Models}
+\label{other_teachers_comparison}
+
+In this section, we compare the performance of \ourapproach while distilled from other teacher models for each task as outlined below.
+
+  
+
+\subsection{Action Recognition}
+Similar to ASL, we employ MoViNet \cite{kondratyuk2021movinets}, MeMViT \cite{memvit}, MBT \cite{nagrani2021attention} as our teacher model as reported in \cref{supp_action_recognition}. The distilled student model coupled with \ourpolicy is able to closely emulate the teacher model's performance by operating at up to $\sim$ 28$\times$ less GMACs. 
+
+\subsection{Active Speaker Localization}
+We systematically employ TalkNet \cite{tao2021someone} and MAVASL \cite{jiang2022egocentric} in addition to MUST \cite{swl} as our teacher model to compare the performance of \ourapproach as reported in \cref{supp_asl}. Experimental results demonstrate that in all the cases our proposed approach is able to closely replicate the teacher model's performance while operating at a very low computation budget.
+
+
+\subsection{Behavior Anticipation}
+For behavior anticipation, the selected teacher models are SOTA approaches GazeMLE \cite{li2021eye} and GLC \cite{lai2022eye} (\cref{behaviour_aea_supp}). Experimental results indicate that \ourapproach is able to achieve similar performance as the heavy teachers (GMACs compared in the main paper) at a very lower compute cost.   
+
+
+The performance on these three tasks with varying teacher models underlines the efficiency of our proposed training paradigm. We claim that \ourapproach is teacher model agnostic and is able to replicate the heavy teacher model's performance while operating under a constrained compute setting thereby maintaining a good balance between performance and efficiency.    
+
+
+\begin{table*}
+\centering
+\tiny
+ \resizebox{0.8\textwidth}{!}{
+\begin{tabular}{l|ccccc}
+\hline
+% \rowcolor[HTML]{c0c0c0} 
+\multicolumn{1}{l|}{\textbf{Method}} & \begin{tabular}[c]{@{}c@{}}\textbf{Input} \\ \textbf{resolution} $\downarrow$ \end{tabular} & \textbf{Verb}$\uparrow$ & \textbf{Noun}$\uparrow$ & \textbf{Action}$\uparrow$ & \textbf{GMACs}$\downarrow$ \\ 
+
+% \hline
+\hline
+% \rowcolor[HTML]{E0E0E0}
+% \multicolumn{6}{c}{\textit{SOTA baselines}}\\
+% % \midrule
+% \rowfont{\color{lightgray}}
+% MFormer-HR \cite{patrick2021keeping}                                                  & 336 $\times$ 336                      & 67.0          & 58.5          & 44.5            &       267.42         \\
+
+% %\rowcolor[HTML]{c0c0c0} 
+% \rowfont{\color{lightgray}}
+MoViNet-A6 \cite{kondratyuk2021movinets}                                                  & 320 $\times$ 320                      & 72.24          & 57.31          & 47.79            &            79.35    \\
+
+% % \rowfont{\color{lightgray}}
+MeMViT \cite{wu2022memvit}                                                     & 224 $\times$ 224                      & 71.4          & 60.3          & 48.4            &       161.90         \\
+
+% % %\rowcolor[HTML]{c0c0c0} 
+% % Omnivore \cite{omnivore}                                                    & 224 $\times$ 224                      & 69.5          & 61.7          & 49.9            &           $-$     \\
+% % MTV-B \cite{yan2022multiview}                                                        & 280p                      & 69.9          & 63.9          & 50.5            &         768.13       \\
+
+% % LaViLa (TSF-L) \cite{lavila}                                                        & 224 $\times$ 224                      & 72.0          & 62.9          & 51.0            &        1317.68        \\
+
+% % AVION (ViT-L) \cite{avion}                                                        & 224 $\times$ 224                      & 73.0          & 65.4          & 54.4            &        $-$        \\
+% % %\rowcolor[HTML]{c0c0c0} 
+% % % TIM visual only  \cite{tim}                                           & 224 $\times$ 224                      & 76.2  & 66.4  & 56.4 & 23.58G         \\ \hline
+% % \midrule
+% % \rowcolor[HTML]{E0E0E0}
+% % \multicolumn{6}{c}{\textit{Audio-visual models}}\\
+% % % \midrule
+% \rowfont{\color{lightgray}}
+% TBN \cite{kazakos2019epic}                                                         & 224 $\times$ 224                      & 66.03          & 47.24          & 36.72            &         75.73       \\
+% % %\rowcolor[HTML]{c0c0c0}
+
+% % \rowfont{\color{lightgray}}
+MBT \cite{nagrani2021attention}                                                         & 224 $\times$ 224                      & 64.8          & 58.0          & 43.4            &     201.64           \\
+
+% MTCN \cite{kazakos2021little}                                                        & 336 $\times$ 336                      & 70.7          & 62.1          & 49.6            &       $-$         \\
+% % % %\rowcolor[HTML]{c0c0c0} 
+% M\&M \cite{xiong2022m}                                                       & 420 $\times$ 420                      & 72.0          & 66.3          & 53.6            &           $-$     \\
+ 
+
+
+% % % \hline
+
+% % \midrule
+% % \rowcolor[HTML]{E0E0E0}
+% % \multicolumn{6}{c}{\textit{Efficiency driven models}}\\
+% % \midrule
+
+% \rowfont{\color{lightgray}}
+% AdaFuse \cite{adafuse}                                                     & 224 $\times$ 224                      & 65.52  & 55.75  & 50.16    &      95.84    \\
+
+% % STTS \cite{wang2022efficient}                                                     & 224 $\times$ 224                      & 67.49  & 56.95  & 51.33    & 1420.01         \\
+% \rowfont{\color{lightgray}}
+% Ego-only \cite{ego-only}                                                     & 224 $\times$ 224                      & 73.33  & 59.48  & 52.59    &   507.39       \\
+
+% % \rowfont{\color{lightgray}}
+% % MMD \cite{radevski2023multimodal}                                                     & 224 $\times$ 224                      & 66.9  & 53.9  & 46.1    &  280.66        \\
+
+
+% % \hdashline
+% \hline
+
+% ListenToLook \cite{listentolook}                                                     & 224 $\times$ 224                      & 61.27  & 52.52  & 39.85    &     380.46     \\
+
+% AdaMML \cite{adamml}                                                     & 224 $\times$ 224                      &  64.95 & 55.27  & 41.73    &  277.76        \\
+
+% VS-VIO \cite{yang2022efficient}                                                     & 224 $\times$ 224                      & 61.37  & 52.21  & 38.07    &   106.97       \\[-1.5ex]
+
+% \multicolumn{6}{}{\dotfill} \\[-0.75ex]
+
+TIM AV \cite{tim}                                                     & 224 $\times$ 224                      & \textbf{77.19}  & \textbf{67.22}  & \textbf{57.57}    & 26.62         \\
+
+\hline
+
+% \ourapproach w/o TeMPLe                                                      & 224 $\times$ 224                      & 68.34  & 59.02  & 50.88    &  5.79        \\
+
+%\rowcolor[HTML]{c0c0c0}
+\ourapproach w/MoViNet & 224 $\times$ 224       &  71.46        &  56.32         &   46.14    &   7.14        \\
+
+
+
+% MeMViT                 &        71.4                      &       60.3                       &             48.4                   &      423.4                                                   \\
+
+\ourapproach w/MeMViT & 224 $\times$ 224      &   70.67       &  59.91        &  48.25     &   7.14        \\
+
+\ourapproach w/MBT & 224 $\times$  224     &    63.66      &   57.34       & 42.53      & 7.14          \\
+
+
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach w/TIM} & \textbf{224 $\times$ 224}      & \underline{76.65}         & \underline{66.83}         & \underline{56.74}      & \textbf{7.14}          \\ 
+
+\hline
+% \end{tabu}
+\end{tabular}
+}
+\vspace{-0.05in}
+\caption{\textbf{Comparison with other models as teachers on EPIC-Kitchens.
+%validation set.
+} We report the top-1 accuracy for verb, noun, and action (\%).}
+% xp: input resolution of x $\times$ x.
+\label{supp_action_recognition}
+\vspace{-0.05em}
+\end{table*}
+
+
+
+
+\begin{table*}
+\centering
+\tiny
+\resizebox{0.8\textwidth}{!}{
+\begin{tabular}{l|cccc}
+\hline
+\textbf{Method} & \textbf{mAP}$\uparrow$ & \textbf{GMACs}$\downarrow$ & \textbf{Params (M)}$\downarrow$ & \textbf{Energy (J)}$\downarrow$ \\ \hline
+% DoA  \cite{tourbabin2019direction}                                 & 52.62                                 &                                    &                                               &                                     \\
+% DPT \cite{ranftl2021vision}                                  & 61.66                                  &                                    &                                               &                                     \\
+% MRC \cite{jiang2022egocentric}                                  & 64.24                                  &                                    &                                               &                                     \\
+% BAVNet \cite{wu2021binaural}                               & 60.75                                 &                                    &                                               &                                     \\
+
+% \rowfont{\color{lightgray}}
+TalkNet \cite{tao2021someone}                              & 69.13                                 &   3.17                                 &      15.7                                         &   0.518                                  \\
+
+% BPN  \cite{murdock2024self}                                 & 75.22                                 &                                    &                                               &                                     \\
+% \rowfont{\color{lightgray}}
+% AVLN \cite{murdock2024self}                                 & 85.11                                 &                                    &                                               &                                     \\
+% MAVSL_{\text{Spec}}  \cite{jiang2022egocentric}                       & 85.49                                 &                                    &                                               &                                     \\
+% \rowfont{\color{lightgray}}
+MAVSL \cite{jiang2022egocentric}                         & 86.32                                  & 6.85                                   &   16.13                                            &  0.698                                   \\
+
+
+
+
+% % \midrule
+% % \rowcolor[HTML]{E0E0E0}
+% % \multicolumn{5}{c}{\textit{Efficiency driven models}}\\
+% % \midrule
+
+% % \rowfont{\color{lightgray}}
+% % ASC \cite{alcazar2020active}                               &      65.68                            &        6.52                            &        23.0                                       &    0.728                       
+% % \\
+
+% % \rowfont{\color{lightgray}}
+% % MAAS \cite{alcazar2021maas}                               &     66.92                             &        10.53                            &       23.0                                        &   0.716                        
+% % \\
+
+% % \rowfont{\color{lightgray}}
+% % Spell \cite{min2022learning}                               &      71.04                            &       57.26                             &        23.5                                       &    0.682                       
+% % \\
+
+% \rowfont{\color{lightgray}}
+% LocoNet \cite{wang2024loconet}                               &   71.83                               &   3.36                                 &   34.30                                            &       1.104                    
+% \\
+
+
+% \rowfont{\color{lightgray}}
+% Sync-TalkNet \cite{wuerkaixi2022rethinking}                               &  65.86                                &    3.78                                &     32.91                                          &   0.985                        
+% \\
+% \rowfont{\color{lightgray}}
+% ASD-Trans \cite{asd-transformer}                               &  70.13                                &    3.62                                &    15.03                                           &    0.482                       
+% \\
+% \rowfont{\color{lightgray}}
+% LW-ASD  \cite{liao2023light}                               & 71.60                                  &  1.28                                  &  5.36                                             &   0.145                        
+% \\
+
+% \hline
+
+% ListenToLook \cite{listentolook} & 71.28 & 12.45 & 17.34 & 1.03\\
+
+% AdaMML \cite{adamml} & 76.90 & 10.68 & 13.61 & 0.91 \\
+
+% VS-VIO \cite{yang2022efficient} & 72.31 & 7.87 & 5.97 & 0.26\\[-1.5ex]
+
+% \multicolumn{5}{}{\dotfill} \\[-0.75ex]
+
+MUST   \cite{swl}                               & \textbf{89.88}                                 &   0.642                                 &    2.17                                           &    0.029                       
+\\ 
+
+\hline
+
+
+% \ourapproach w/o TeMPLe & 78.59 & 0.077 & 0.36 & 0.003\\
+
+\ourapproach w/TalkNet                         &     68.90    & 0.070                                   &       0.39                                        &    0.003                                 \\
+
+\ourapproach w/MAVASL                          &    85.74        &  0.070                                    &   0.39                                            &  0.003                                   \\
+
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach w/MUST}                                  &    \underline{89.74}                              &  \textbf{0.070}                                  &     \textbf{0.39}                                          &   \textbf{0.003}                                  \\ 
+% \hline
+% Oracle                                & \textbf{91.03}                                 &      -                              &  -                                             &          -                           \\ 
+\hline
+\end{tabular}
+}
+\vspace{-0.05in}
+
+\caption{\textbf{Performance of active speaker localization on EasyCom with other teachers.}}
+\label{supp_asl}
+\vspace{-1em}
+\end{table*}
+
+
+% \vspace{6mm}
+
+\begin{table*}
+    \centering
+    % \tiny
+    \renewcommand{\arraystretch}{1.1}
+    \resizebox{0.83\textwidth}{!}{
+    \begin{tabular}{l|c|c|c|c|c|c|c|c|c}
+    \hline
+    \multirow{2}{*}{\textbf{Method}} & \multicolumn{3}{|c|}{Gaze} & \multicolumn{3}{|c|}{Orientation} & \multicolumn{3}{|c}{Trajectory} \\
+    \cline{2-10}
+    & $T_{300 \mathrm{~ms}} \downarrow$ & $T_{500 \mathrm{~ms}} \downarrow$  & $T_{700 \mathrm{~ms}} \downarrow$  & $T_{300 \mathrm{~ms}} \downarrow$  & $T_{500 \mathrm{~ms}} \downarrow$  & $T_{700 \mathrm{~ms}} \downarrow$  & $T_{300 \mathrm{~ms}} \downarrow$  & $T_{500 \mathrm{~ms}} \downarrow$  & $T_{700 \mathrm{~ms}} \downarrow$\\
+     \hline
+    % \rowfont{\color{lightgray}}
+    % \demph{MultitaskGP \cite{gardner2018gpytorch}} & \demph{11.42}  & \demph{15.59} & \demph{18.40} & \demph{\underline{4.70}} & \demph{9.28} & \demph{12.27} & \demph{13.75} & \demph{17.86} & \demph{20.02} & \demph{0.056} \\
+     % $\mathrm{MuST}_{\mathcal{AV}}$ & 12.26 & 14.48 & 16.59 & 5.68 & 8.28 & 10.75 & 92.38 & 92.46 & 92.71 \\
+     
+     % $\mathrm{MuST}_{\mathcal{B}}$ & \underline{8.78} & 11.98 & 14.65 & 5.02 & 7.65 & 10.18 & \underline{9.77} & \underline{12.04} & \underline{13.48} \\
+     
+     % $\mathrm{MuST}_{\mathcal{VB}}$ & 8.92 & \underline{11.96} & \textbf{14.57} & 4.82 & 7.40 & 9.91 & 10.05 & 12.36 & 13.90 \\
+    
+    % \rowfont{\color{lightgray}}
+    GazeMLE \cite{li2021eye} & \demph{10.74}  & \demph{14.37} & \demph{18.14} & \demph{4.68} & \demph{9.11} & \demph{12.03} & \demph{14.33} & \demph{16.02} & \demph{18.64} \\
+    
+    % \rowfont{\color{lightgray}}
+    \demph{GLC \cite{lai2022eye}} & \demph{10.21}  & \demph{14.66} & \demph{17.80} & \demph{4.76} & \demph{8.98} & \demph{11.70} & \demph{13.15} & \demph{15.39} & \demph{17.41} \\
+    
+    % \rowfont{\color{lightgray}}
+    % DFG \cite{zhang2017deep} & 9.82 & 13.36 & 16.91 & 5.38 & 8.72 & 11.24 & 12.68 & 14.56 & 16.76 & 2.502\\
+    
+    % \rowfont{\color{lightgray}}
+    % CSTS \cite{lai2025listen} & 9.46  & 13.05 & 15.28 & 4.82 & 8.49 & 10.62 & 11.20 & 13.96 & 15.26 & 1.225\\ 
+    
+    % \hline
+    
+    % ListenToLook \cite{listentolook} & 13.68 & 17.24 & 19.02 & 5.47 & 8.92 & 11.36 & 13.54 & 15.11 & 17.02 \\
+    
+    % AdaMML \cite{adamml} & 12.16 & 16.70  & 18.31 & 5.41  & 8.76 & 11.24 & 13.27 & 14.10  & 16.28 \\
+    
+    % VS-VIO \cite{yang2022efficient} & 14.83 & 19.27 & 20.54 & 8.41 & 12.44 & 13.19 & 15.71 & 16.92 & 18.53 \\[-1.5ex]
+
+    % % \customdottedline [-0.75ex]
+    % \multicolumn{10}{}{\dotfill} \\[-0.75ex]
+     
+    $\mathrm{MuST}_{\mathcal{AVB}} \cite{swl}$ & \underline{9.17} & \underline{12.15} & 14.75 & 4.78 & \textbf{7.36} & \textbf{9.90} & 9.96 & 12.38 & 13.95 \\
+
+    \hline
+
+    \ourapproach w/GazeMLE & 10.91  & 14.61 & 18.78 & 4.74 & 9.89 & 12.60 & 14.85 & 16.36 & 18.98 \\
+
+    \ourapproach w/GLC & 10.87  & 14.76 & 19.32 & 5.10 & 9.24 & 12.09 & 13.72 & 15.80 & 17.94 \\
+    
+     % $\mathrm{MuST}_{\mathcal{AVB}-singletask}$ & 9.19 & 12.35 & 15.02 & 5.02 & 7.74 & 10.28 & 10.08 & 12.53 & 14.03 \\
+     
+     \rowcolor[HTML]{e7fae6}
+    \textbf{\ourapproach w/MUST} & \textbf{8.53} & \textbf{11.93} & \textbf{14.58} & \textbf{4.61} & \underline{7.39} & \underline{9.91} & \textbf{9.58} & \textbf{11.97} & \textbf{13.36}  \\
+    \hline
+    \end{tabular}
+    }
+    \vspace{-0.05in}
+    \captionof{table}{\textbf{Comparison of behavior anticipation errors on the AEA Dataset with other teachers.}}
+    \label{behaviour_aea_supp}
+    \end{table*}
+
+\section{Discussions on SOTA}
+\label{sota_main_paper}
+\subsection{Active Speaker Localization}
+% MAVASL
+% LocoNet
+% Sync-TalkNet
+% ASD-Trans
+% LW-ASD 
+For a more comprehensive study, we compare our method against SOTA methods. MAVASL \cite{jiang2022egocentric} combine audio-only and audio-visual networks to perform spherical and inner field-of-view active speaker localization while LoCoNet \cite{wang2024loconet} learns a long-Short context network. Sync-TalkNet \cite{wuerkaixi2022rethinking} models cross-modal information with complex attention modules. ASD-Trans \cite{asd-transformer} employs a ResNet-18 to extract audio features. LW-ASD \cite{liao2023light} proposes a GRU based active speaker detection model. 
+
+
+\subsection{Action Recognition}
+% MoViNet
+% TBN
+% AdaFuse
+% Ego-Only
+MoViNet \cite{kondratyuk2021movinets} proposes a three-step approach to improve computational efficiency while substantially reducing the peak memory usage of 3D
+CNNs. TBN \cite{epic-fusion} introduces an audio-visual temporal binding network for egocentric action recognition. AdaFuse \cite{adafuse} presents an adaptive temporal fusion network for action recognition tasks. More recently, Ego-only \cite{ego-only} proposed an approach that enables action detection on egocentric videos without any form of exocentric (third-person) transferring.
+
+\subsection{Egocentric Behavior Anticipation.}
+% MultitaskGP
+% GazeMLE
+% GLC
+Most existing works on egocentric gaze modeling target at egocentric gaze estimation rather than anticipation. We adapt gaze estimation models \cite{lai2022eye, li2021eye} to compare our method against them. We also report the performance of a competitive baseline of Multitask Gaussian Process \cite{gardner2018gpytorch}.
+
+
+
+\section{Details on Efficiency Metrics}
+\label{efficieny_metrics}
+
+\subsection{GMACs}
+We use the native PyTorch FLOP counter to get the total FLOP count in the forward pass. We convert this to GMACs (approximately 2 FLOPs = 1 MAC) by dividing with $10^9$.
+
+\subsection{Energy Consumption} 
+Accurately assessing the energy consumption of models is essential for their deployment in AR/VR devices \cite{abrash2021creating,chen2019eyeriss}. The energy expenditure arises from a complex interaction of factors, including sensors, computation, communication, data processing, memory transfers (SRAM and DRAM), and leakage—many of which are often overlooked when designing \emph{efficient} models, despite their significant contribution to overall energy use.
+
+Following prior work \cite{sze2020evaluate, grauman2024ego}, we consider three key factors when modeling energy consumption: (1) The energy required for each model forward pass, determined by the number of operations (MACs). (2) The energy cost of memory read-write operations, including storing intermediate activations and model outputs. (3) The energy involved in activating, deactivating, and continuously operating sensors (e.g., camera, audio, IMU). 
+
+We use GPUs as our processing device and employ the PyTorch memory profiler to capture a list of all operations performed during the forward pass (\texttt{model.forward()} call) along with their corresponding GPU memory usage. The total memory consumption is calculated as the sum of the memory costs for each individual operation.
+
+For each modality, we track its active duration by counting the number of observations sampled that include the modality. We ensure that the sensors capture a minimum of 1 second's worth of samples.
+
+
+
+\subsection{Trainable Parameters}
+These are simply the learnable parameters that are adjusted during training to minimize the overall loss function.
+
+
+\section{Performance in noisy conditions}
+\label{noisy_condition}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{supp_figures/snr_vs_v_use_map.pdf}
+  \vspace{-0.2in}
+  \caption{\textbf{Adaptive Modality Utilization} of \ourapproach in the noisy scenario. \ourapproach increases video modality reliance to compensate for degraded audio, maintaining stable model performance under varying noise conditions.
+  }
+  
+  \label{snr_v_perfromance}
+  \vspace{-1em}
+\end{figure}
+
+\cref{snr_v_perfromance} illustrates the performance of the Active Speaker Localization (ASL) model under varying audio noise levels, quantified by signal-to-noise ratio (SNR). As the SNR decreases from -5 dB to -20 dB (indicating progressively noisier audio conditi`ons), the model adaptively increases its reliance on visual modalities, with video usage rising from 20.71\% to 88.89\%. Despite the degraded audio quality, the model maintains robust performance, evidenced by only a marginal decline in mAP from 84.27\% to 80.21\%. This underscores the effectiveness of the \ourapproach framework in dynamically leveraging complementary modalities through policy learning with the guidance of TeMPLe: under high noise, heightened video utilization compensates for unreliable audio cues, ensuring stable localization accuracy.
+
+\section{More Qualitative Examples}
+\label{qualitative_examples}
+% In this section we share more qualitative results for each task.
+\cref{fig:supp_ek_qual} compares action recognition performance between upto stage 2 training vs full training. As seen from the examples: the joint training of the two modules (CFD and \ourpolicy) indeed improves the performance by providing more accurate and tighter action prediction results. In the first and second example, after full finetuning, \ourapproach is able to choose a correct frame resulting in accurate action recognition. 
+
+
+\cref{fig:supp_ec_qual} compares the performance of \ourapproach with and without \ourpolicy for ASL task . We note that by learning to choose the useful combination of channels and sporadically making use of the visual modality our method is able to achieve improved performance when compared to without policy training.  
+
+\cref{fig:qual_aea} illustrates more qualitative samples from egocentric behavior anticipation task. We contrast the performance with and without the policy learning module. As seen from the examples, after employing \ourpolicy the gaze prediction regions are more accurate and densely aligned to the GT. 
+
+
+\section{Occlusion and Conflicting signals results}
+\label{occlusion results}
+Refer to \cref{fig:supp_ec_qual} -- last row column 3: \ourapproach can identify active speakers under heavy occlusion. The active speaker is looking away from the camera and his face is partially visible. As seen in the example, our approach is able to correctly identify the active speaker.   
+
+In the same figure, the person is pretending to talk by taking notes. However, our model correctly relies on audio modality to eliminate such cases.
+
+
+\section{Failure Modes}
+\label{failure_modes}
+
+In this section we discuss failure modes of \ourapproach. In \cref{fig:failure_ek} we note that since our model is not equipped with fine grained understanding of the actions and not supervised by language models, it predicts \texttt{`spread butter'} while the original class label is \texttt{`spread more butter'}.
+
+Frame 3 in \cref{fig:failure_ec} represents a case where the person (with the hat) is actually non-active while holding his pose. \ourapproach due to its gaze bias is focusing towards this speaker resulting in wrong prediction results. While in frame 5, although the same speaker is active, our model is not able to detect him as he is partially visible.
+
+% \section{Generalizability of \ourapproach to other egocentric tasks}
+% \label{zero_shot_generalizability}
+
+% \subsection{Active speaker detection}
+
+
+\section{Details on Evaluation Metrics}
+\label{evaluation_metrics}
+
+\subsection{Action Recognition}
+
+
+% action recognition
+To measure action recognition performance, we report the per-video top-1 accuracy on the validation set. We densely sample clips from each video and average their predictions to compute accuracy.  
+
+
+\subsection{Active Speaker Localization}
+
+% ASL
+We follow prior works’ \cite{swl, jiang2022egocentric} experimental settings for a fair comparison and report the mean average precision (mAP), which captures both spatial and temporal localization of speech activity inside the camera’s FOV. The mAP scores of all models are computed by pooling the maximum logit value within the corresponding head bounding boxes. 
+
+
+\subsection{Behavior Anticipation}
+Our goal is to anticipate future behaviors in various reaction times (300/500/700ms) given the current audio-visual observations and previous behavioral contexts. To evaluate localization performance, we use Mean Angular Errors (MAE) of behaviors by comparing the argmax coordinate of the model’s prediction with ground truth
+behaviors following \cite{swl}. MAE between prediction to ground truth reflects how far the model’s prediction deviates from the ground truth source direction on a sphere.
+
+
+\section{Ablation on Choice of Audio Channels}
+\label{audio_channel_ablations}
+We compare the performance of \ourapproach under different predefined choices of audio channels in \cref{choice_of_audio_channels}. Although selecting all 4 channels results in strong ASL performance, the best performance is achieved when strategically all the downstream modalities are leveraged. As we employ very lightweight modules for each modality, the overall GMAC values remain within considerable limits.   
+
+
+
+\begin{table}[!t]
+\resizebox{0.48\textwidth}{!}{
+\begin{tabular}{l|cll}
+\hline
+\multicolumn{1}{l|}{\textbf{Audio Channels}} & \multicolumn{1}{c}{\begin{tabular}[c]{@{}c@{}}\textbf{Policy} \\ \textbf{driven?}\end{tabular}} & \multicolumn{1}{c}{\textbf{mAP}$\uparrow$} & \multicolumn{1}{c}{\textbf{GMACs}$\downarrow$} \\ \hline
+
+[1, 2]                       &               \textcolor{OrangeRed}{\ding{55}}                              &    71.66                             &   0.059                                 \\
+
+[1, 3]                      &               \textcolor{OrangeRed}{\ding{55}}                              &     73.38                             &    0.059                                \\
+
+[1, 4]                      &               \textcolor{OrangeRed}{\ding{55}}                              &     68.25                             &  0.059                                  \\
+
+[2, 3]                             &       \textcolor{OrangeRed}{\ding{55}}                                         &   69.57                               &    0.059                     \\
+
+[2, 4]             &     \textcolor{OrangeRed}{\ding{55}}                                           &   66.19                               &  0.059                                  \\
+
+
+[3, 4]        &       \textcolor{OrangeRed}{\ding{55}}                                         &     51.87                             &      0.059                              \\
+
+[1, 2, 3]        &       \textcolor{OrangeRed}{\ding{55}}                                         &    82.69                              &    0.062                                \\ 
+
+[1, 2, 4]        &       \textcolor{OrangeRed}{\ding{55}}                                         &    83.62                              &     0.062                               \\
+
+[1, 3, 4]        &       \textcolor{OrangeRed}{\ding{55}}                                         &   80.48                               &    0.062                                \\
+
+[2, 3, 4]        &       \textcolor{OrangeRed}{\ding{55}}                                         &    80.22                              &     0.062                               \\
+
+[1, 2, 3, 4]        &       \textcolor{OrangeRed}{\ding{55}}                                         &     87.91                             &    0.068                                \\
+
+
+\hline
+\rowcolor[HTML]{e7fae6}
+\textbf{\ourapproach}                                   &      \textcolor{ForestGreen}{\ding{51}}                                       &     \textbf{89.74}                             &   0.073                                \\ \hline
+\end{tabular}
+}
+\vspace{-0.05in}
+\caption{\textbf{Effect of choice of audio channels.} We systematically study the effect of various combinations of audio channels for ASL tasks on the EasyCom dataset.}
+\label{choice_of_audio_channels}
+% \vspace{-1em}
+\end{table}
+
+\begin{algorithm*}[!t]
+\small
+\caption{\ourapproach: Training}
+\label{algo:training}
+% \begin{abox}
+\begin{algorithmic}[1]
+\Require{Video/Frames: $\mathcal{V}$; Single/Multi-Channel Audio: $\mathcal{A}$; Behavior (IMU, Gaze) info: $\mathcal{B}$; 
+Pre-trained Teacher: $\Theta_{\Omega}$; Cross-modal Feature Distillation Module: \textbf{CFD}; Policy Module: \textbf{TeMPLe}; Ground Truth Labels: GT; Task Type: $\mathcal{T}$; Loss Hyperparameters: $\eta_{1}, \eta_{2}$;}
+\Ensure{Trained Policy (combination of sub-networks): $\Theta_{\Pi} = \{\Theta_{\text{LSTM}}, \Theta_{\text{FC}_{i}}, \Theta_{\chi_{i}}\}, \; \forall i \in \{1, 2, ..., k\}$; Trained Student: $\Theta_{\Phi}$.}
+\State $\Theta_{\Phi} \leftarrow \text{\textbf{CFD}}(\Theta_{\Omega}, \mathcal{V}, \mathcal{A}, \mathcal{B})$ \Comment{\textit{Distillation (Stage 1.) using Eq. (4)}}
+\While{not converged}
+    \State $\Theta_{\Pi} \leftarrow \text{\textbf{TeMPLe}}(\Theta_{\Phi}, \mathcal{V}, \mathcal{A}, \mathcal{B}, \mathcal{T}, GT)$ \Comment{\textit{Policy Training (Stage 2) using Eq. (10).}}
+    \State $\mathcal{L}_{\Theta} \leftarrow \eta_{1} \mathcal{L}_{\Pi} + \eta_{2} \mathcal{L}_{\Phi}$ \Comment{\textit{Combined Training (Stage 3) using Eq. (11).}}
+    \State Optimize for $\Theta$ to reduce $\mathcal{L}_{\Theta}$ until convergence.
+\EndWhile
+\State \Return $\Theta = \{\Theta_{\Phi}, \Theta_{\Pi}\}$.
+\end{algorithmic}
+% \end{abox}
+\end{algorithm*}
+
+\section{Model Components Ablations}
+\label{eta_ablations}
+
+In \cref{eta_comparison} we compare the contributions of the two main model components, i.e. \ourpolicy ($\Pi$) and CFD ($\Phi$). We observe that lower values of $\eta_1$ and $\eta_2$ imply lesser weightage on both the components resulting in suboptimal performance. As we gradually add more weightage to the policy component the peeformance improves, however, since the task module is learned by CFD, higher values of $\eta_2$ boosts the overall performance for both the tasks.
+
+\begin{table}[h]
+\tiny
+\centering
+        % % .{-15mm}
+        \renewcommand{\arraystretch}{1.3}
+        \resizebox{0.85\columnwidth}{!}{
+    
+        \begin{tabular}{cc|cc}
+        \hline \bf $\eta_1$ & \bf $\eta_2$  & \bf EK-100 (acc) $\uparrow$ & \bf EC (mAP) $\uparrow$ \\ \hline
+        
+         0.10 & 0.20 & 45.22 & 68.19 \\
+        
+         0.50 & 0.20 & 46.21  & 70.35 \\
+
+         0.75 & 0.20 & 47.80  & 71.48 \\
+
+         0.95 & 0.20 & 49.52  & 72.81 \\
+
+         0.95 & 0.50 &  52.68 & 75.95 \\
+
+         0.95 & 0.80 & 56.08  & 88.28 \\
+
+        % \hline
+        \rowcolor[HTML]{e7fae6}
+        
+         \bf 0.95 & \bf 1.2  & \textbf{56.74}  & \textbf{89.74} \\
+
+        % \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textbf{56.74}  & \textbf{89.74} \\
+
+        % \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}}  & \textbf{56.74}  & \textbf{89.74} \\
+        
+        \hline
+        \end{tabular}
+        }
+\caption{\textbf{$\eta_1$ and $\eta_2$ ablation results.} }
+\label{eta_comparison}
+\end{table}
+
+\section{CFD Loss Ablations}
+\label{distillation_loss_ablations}
+We ablate $\alpha$, $\beta$ in \cref{supp_distillation_ablations} to compare the contributions of the loss components in the distillation module. While $\alpha$ directly controls the relative weightage for the $\mathcal{L}_{KD}$;  $(1-\alpha)$ controls the weightage for the $\mathcal{L}_{GT}$ and $\beta$ controls that of $\mathcal{L}_1$ loss. We note that when $\alpha$ is small due to less weightage on $\mathcal{L}_{KD}$ the student model is not able to replicate the teacher model's performance resulting in inferior performance. Higher values of $\alpha$ improve performance. Similarly, as $\mathcal{L}_1$ helps to bring the feature level representations between the \emph{teacher} and \emph{student} models closer, higher values of $\beta$ result in better performance. However, we observe that the optimal results are obtained when $\alpha$ and $\beta$ are set to 0.90 and 0.85 respectively which helps to maintain a good balance between different loss components.
+
+
+
+
+\begin{table}[h]
+\tiny
+\centering
+        % % .{-15mm}
+        \renewcommand{\arraystretch}{1.3}
+        \resizebox{0.85\columnwidth}{!}{
+    
+        \begin{tabular}{cc|cc}
+        \hline \bf $\alpha$ & \bf $\beta$  & \bf EK-100 (acc) $\uparrow$ & \bf EC (mAP) $\uparrow$ \\ \hline
+        
+      0.10  & 0.50  & 43.63  & 78.09 \\
+        
+      0.40    & 0.50 & 46.15  & 80.23 \\
+
+      0.70    & 0.50 & 48.73  & 82.49 \\
+
+      0.90    & 0.50 & 51.41  & 85.57 \\
+
+      0.90    & 0.75 &  53.54 & 87.80 \\
+
+    \rowcolor[HTML]{e7fae6}
+      \bf 0.90    & \bf 0.85 & \bf 56.74  & \bf 89.74 \\
+
+        % \hline
+         % &   & \textbf{}  & \textbf{} \\
+
+        % \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textbf{56.74}  & \textbf{89.74} \\
+
+        % \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}} & \textcolor{ForestGreen}{\ding{51}}  & \textbf{56.74}  & \textbf{89.74} \\
+        
+        \hline
+        \end{tabular}
+        }
+\caption{\textbf{$\alpha$ and $\beta$ ablation results.} }
+\label{supp_distillation_ablations}
+\end{table}
+
+
+
+
+
+
+
+% % \section{Flop-Energy discussion}
+% % \label{flop_energy_discussion}
+
+
+\section{Combined Algorithm}
+\label{combined_algorithm}
+
+We provide the overall \ourapproach training algorithm in \cref{algo:training}. Our key novelty is jointly training a policy and a distillation modules detailed in Line 3-4. Our approach can learn task-specific action spaces and coupled with distilled student modules achieve a great balance between performance and efficiency as shown through extensive experiments. 
+
+% EK qualitative results
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=0.7\textwidth]{supp_figures/EK_supp_1.png}
+    \vspace{3mm}
+\end{figure*}
+
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=0.7\textwidth]{supp_figures/EK_supp_2.png}
+    \vspace{3mm}
+\end{figure*}
+
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=0.7\textwidth]{supp_figures/EK_supp_3.png}
+    \vspace{3mm}
+\end{figure*}
+
+\begin{figure*}[h]
+    \centering
+\includegraphics[width=0.7\textwidth]{supp_figures/EK_supp_4.png}
+% \vspace{-0.05in}
+    \caption{\textbf{More qualitative examples of Action Recognition on the Epic-Kitchens Dataset.}}
+    \label{fig:supp_ek_qual}
+    % \vspace{-4mm}
+\end{figure*}
+
+
+
+
+% EC qualitative results
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{supp_figures/EC_u_supp_1.jpg}
+    \vspace{3mm}
+\end{figure*}
+
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{supp_figures/EC_u_supp_2.jpg}
+    \vspace{3mm}
+\end{figure*}
+
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{supp_figures/EC_u_supp_3.jpg}
+    \vspace{3mm}
+\end{figure*}
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{supp_figures/EC_u_supp_4.jpg}
+    \caption{\textbf{More qualitative examples of Active Speaker Localization on the EasyCom Dataset.}}
+    \label{fig:supp_ec_qual}
+    \vspace{3mm}
+\end{figure*}
+
+% \vspace{20mm}
+% AEA qualitative results
+\begin{figure*}
+    \centering
+\includegraphics[width=0.7\textwidth]{supp_figures/AEA_supp_1.jpg}
+% \vspace{-0.05in}
+    % \caption{\textbf{Qualitative examples of egocentric behavior anticipation on the AEA Dataset.} Cross/circle symbols denote previous/anticipated behaviors.}
+    % \label{fig:qual_aea}
+    % \vspace{3mm}
+\end{figure*}
+
+\begin{figure*}[ht!]
+    \centering
+\includegraphics[width=0.7\textwidth]{supp_figures/AEA_supp_2.jpg}
+% \vspace{-0.05in}
+    \caption{\textbf{Qualitative examples of egocentric behavior anticipation on the AEA Dataset.} Cross/circle symbols denote previous/anticipated behaviors.}
+    \label{fig:qual_aea}
+    \vspace{-4mm}
+\end{figure*}
+
+\begin{figure*}[ht!]
+    \centering
+    \includegraphics[width=0.7\textwidth]{supp_figures/EK_supp_failure_case.png}
+    \caption{\textbf{Failure case for egocentric action recognition on EPIC-Kitchens dataset.}}
+    \label{fig:failure_ek}
+    %\vspace{3mm}
+\end{figure*}
+
+
+\begin{figure*}[ht!]
+    \centering
+\includegraphics[width=\textwidth]{supp_figures/EC_u_supp_failure_case.jpg}
+% \vspace{-0.05in}
+    \caption{\textbf{Failure case for egocentric ASL on EasyCom Dataset.}}
+    \label{fig:failure_ec}
+    %\vspace{-4mm}
+\end{figure*}
+
+% \newpage
+% \pagebreak 
+%\FloatBarrier
+
+\clearpage
+\raggedbottom
+\clearpage
+
+
+\end{document}

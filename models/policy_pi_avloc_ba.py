@@ -116,7 +116,8 @@ class PolicyNetASL_BA(nn.Module):
         ])
 
         self.asl_head = nn.Linear(lstm_hidden, n_classes_asl)
-        self.ba_head  = nn.Linear(lstm_hidden, n_classes_ba)
+        # BA head: 3 horizons × 3 behaviors (gaze/orient/traj) × 3-D direction = 27
+        self.ba_head  = nn.Linear(lstm_hidden, 27)
 
     def forward(
         self,
@@ -144,9 +145,12 @@ class PolicyNetASL_BA(nn.Module):
         z_last = x[:, -1, :]
         if task == "asl":
             task_logits = self.asl_head(z_last)
+            return {"masks": masks, "task_logits": task_logits}
         elif task == "ba":
-            task_logits = self.ba_head(z_last)
+            # (B, 27) → (B, 3, 3, 3): (batch, n_horizons, n_behaviors, 3-D)
+            # horizons: 300ms / 500ms / 700ms
+            # behaviors: gaze / orientation / trajectory
+            ba_pred = self.ba_head(z_last).reshape(z_last.shape[0], 3, 3, 3)
+            return {"masks": masks, "ba_pred": ba_pred}
         else:
             raise ValueError(f"Unknown task '{task}'. Choose 'asl' or 'ba'.")
-
-        return {"masks": masks, "task_logits": task_logits}

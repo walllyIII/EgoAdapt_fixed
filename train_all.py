@@ -22,6 +22,15 @@ Usage:
 import argparse
 import os
 import random
+import sys
+
+# Make console output robust on non-UTF-8 terminals (e.g. Windows GBK locale),
+# where unicode glyphs like ✓/✅/═ would otherwise raise UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 import torch
 from torch.utils.data import DataLoader
@@ -90,10 +99,12 @@ def run_stage1(cfg, phi, teacher, device, logger):
         img_size=cfg.data.img_size,
         audio_T=cfg.data.audio_T,
         n_classes=cfg.model.n_classes_ar,
+        n_classes_noun=int(getattr(cfg.model, "n_classes_noun", 300)),
         n_samples=s1.batch_size * 200,
         visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
         audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
         feat_stride=int(getattr(cfg.data, "epic_feat_stride", 60)),
+        num_workers=int(getattr(cfg.data, "num_workers", 2)),
     )
     opt = build_adamw(phi, lr=float(s1.lr), weight_decay=float(s1.weight_decay))
 
@@ -126,9 +137,11 @@ def run_stage1(cfg, phi, teacher, device, logger):
 # ─────────────────────────────────────────────────────────────────────────────
 # ── STAGE 2 ───────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
-def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
+def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger, train_tasks=("ar", "asl", "ba")):
     s2 = cfg.train.stage2
     lambdas = list(cfg.loss.lambdas)
+
+    print(f"  Training tasks: {list(train_tasks)}")
 
     # ── AR loader ─────────────────────────────────────────────────────────────
     loader_ar = build_epic_seq_loader(
@@ -140,6 +153,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
         img_size=cfg.data.img_size,
         audio_T=cfg.data.audio_T,
         n_classes=cfg.model.n_classes_ar,
+        n_classes_noun=int(getattr(cfg.model, "n_classes_noun", 300)),
         n_samples=s2.batch_size * int(cfg.data.sequence_T) * 100,
         visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
         audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
@@ -184,47 +198,52 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
 
     for epoch in range(int(s2.epochs)):
         # ── AR ────────────────────────────────────────────────────────────────
-        for batch_seq in loader_ar:
-            tau = anneal_tau(
-                global_step, n_total_ar,
-                tau_start=float(cfg.tau.start),
-                tau_end=float(cfg.tau.end),
-                schedule=str(cfg.tau.schedule),
-            )
-            losses = train_step_policy_ar(
-                phi, pi_ar, batch_seq, lambdas,
-                gamma_miscls=float(cfg.loss.gamma_miscls),
-                tau=tau, optimizer=opt_ar, device=device,
-            )
-            logger.log(2, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
-            global_step += 1
+        if "ar" in train_tasks:
+            for batch_seq in loader_ar:
+                tau = anneal_tau(
+                    global_step, n_total_ar,
+                    tau_start=float(cfg.tau.start),
+                    tau_end=float(cfg.tau.end),
+                    schedule=str(cfg.tau.schedule),
+                )
+                losses = train_step_policy_ar(
+                    phi, pi_ar, batch_seq, lambdas,
+                    gamma_miscls=float(cfg.loss.gamma_miscls),
+                    tau=tau, optimizer=opt_ar, device=device,
+                )
+                logger.log(2, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
+                global_step += 1
 
         # ── ASL ───────────────────────────────────────────────────────────────
-        for batch_seq in loader_asl:
-            tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
-            losses = train_step_policy_avloc_ba(
-                phi, pi_ab, batch_seq, lambdas, task="asl",
-                gamma_miscls=float(cfg.loss.gamma_miscls),
-                tau=tau, optimizer=opt_ab, device=device,
-            )
-            logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
-            global_step += 1
+        if "asl" in train_tasks:
+            for batch_seq in loader_asl:
+                tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
+                losses = train_step_policy_avloc_ba(
+                    phi, pi_ab, batch_seq, lambdas, task="asl",
+                    gamma_miscls=float(cfg.loss.gamma_miscls),
+                    tau=tau, optimizer=opt_ab, device=device,
+                )
+                logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
+                global_step += 1
 
         # ── BA ────────────────────────────────────────────────────────────────
-        for batch_seq in loader_ba:
-            tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
-            losses = train_step_policy_avloc_ba(
-                phi, pi_ab, batch_seq, lambdas, task="ba",
-                gamma_miscls=float(cfg.loss.gamma_miscls),
-                tau=tau, optimizer=opt_ab, device=device,
-            )
-            logger.log(2, epoch, global_step, {f"ba_{k}": v for k, v in losses.items()})
-            global_step += 1
+        if "ba" in train_tasks:
+            for batch_seq in loader_ba:
+                tau = anneal_tau(global_step, n_total_ar, float(cfg.tau.start), float(cfg.tau.end), str(cfg.tau.schedule))
+                losses = train_step_policy_avloc_ba(
+                    phi, pi_ab, batch_seq, lambdas, task="ba",
+                    gamma_miscls=float(cfg.loss.gamma_miscls),
+                    tau=tau, optimizer=opt_ab, device=device,
+                )
+                logger.log(2, epoch, global_step, {f"ba_{k}": v for k, v in losses.items()})
+                global_step += 1
 
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0:
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage2_e{epoch+1:03d}.pt"), pi_ar, opt_ar, global_step, epoch + 1)
+            save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage2_pi_ab_e{epoch+1:03d}.pt"), pi_ab, opt_ab, global_step, epoch + 1)
 
-    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_final.pt"), pi_ar, opt_ar, global_step, int(s2.epochs))
+    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_final.pt"),       pi_ar, opt_ar, global_step, int(s2.epochs))
+    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_pi_ab_final.pt"), pi_ab, opt_ab, global_step, int(s2.epochs))
     print("  Stage 2 complete ✓")
 
 
@@ -232,6 +251,15 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, device, logger):
 # ── STAGE 3 ───────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
 def run_stage3(cfg, phi, pi_ar, teacher, device, logger):
+    """Stage-3 joint finetuning of phi + policy (Eq. 11).
+
+    Scope note: genuine joint training — where *both* phi and the policy receive
+    gradients — is well-defined only for AR, the task with a real (TIM) teacher.
+    The ASL/BA joint paths in train_step_joint either need an ASL teacher (not
+    wired here) or detach phi features (BA), so ASL/BA keep their Stage-2
+    policies (pi_ab). We persist the jointly-finetuned pi_ar below so evaluation
+    pairs the Stage-3 phi with its matching Stage-3 AR policy.
+    """
     s3 = cfg.train.stage3
     lambdas = list(cfg.loss.lambdas)
     cfd_w   = CFDLossWeights(alpha=float(cfg.loss.alpha), beta=float(cfg.loss.beta), T=float(cfg.loss.T))
@@ -245,10 +273,12 @@ def run_stage3(cfg, phi, pi_ar, teacher, device, logger):
         img_size=cfg.data.img_size,
         audio_T=cfg.data.audio_T,
         n_classes=cfg.model.n_classes_ar,
+        n_classes_noun=int(getattr(cfg.model, "n_classes_noun", 300)),
         n_samples=s3.batch_size * int(cfg.data.sequence_T) * 100,
         visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
         audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
         feat_stride=int(getattr(cfg.data, "epic_feat_stride", 60)),
+        num_workers=int(getattr(cfg.data, "num_workers", 0)),
     )
     opt     = build_joint_optimizer(
         phi, pi_ar,
@@ -297,10 +327,17 @@ def run_stage3(cfg, phi, pi_ar, teacher, device, logger):
             global_step += 1
 
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0:
-            path = os.path.join(cfg.ckpt.dir, f"stage3_e{epoch+1:03d}.pt")
-            save_checkpoint(path, phi, opt, global_step, epoch + 1)
+            save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage3_e{epoch+1:03d}.pt"),
+                            phi, opt, global_step, epoch + 1)
+            # Also persist the jointly-finetuned AR policy (was previously lost).
+            save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage3_pi_ar_e{epoch+1:03d}.pt"),
+                            pi_ar, opt, global_step, epoch + 1)
 
     save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_final.pt"), phi, opt, global_step, int(s3.epochs))
+    # Persist the jointly-finetuned AR policy so evaluate.py can load the Stage-3
+    # pi_ar (matching the Stage-3 phi); otherwise eval mixes Stage-3 phi with a
+    # stale Stage-2 policy.
+    save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_pi_ar_final.pt"), pi_ar, opt, global_step, int(s3.epochs))
     print("  Stage 3 complete ✓")
 
 
@@ -309,8 +346,12 @@ def run_stage3(cfg, phi, pi_ar, teacher, device, logger):
 # ─────────────────────────────────────────────────────────────────────────────
 def main():
     extra_parser = argparse.ArgumentParser(add_help=False)
-    extra_parser.add_argument("--start_stage", type=int, default=1, choices=[1, 2, 3])
-    extra_parser.add_argument("--ckpt_phi",    default=None, help="Pre-load phi weights")
+    extra_parser.add_argument("--start_stage",  type=int, default=1, choices=[1, 2, 3])
+    extra_parser.add_argument("--ckpt_phi",     default=None, help="Pre-load phi weights")
+    extra_parser.add_argument("--ckpt_pi_ar",   default=None, help="Pre-load pi_ar weights for stage 3")
+    extra_parser.add_argument("--ckpt_pi_ab",   default=None, help="Pre-load pi_ab weights for stage 2")
+    extra_parser.add_argument("--train_tasks",  default="ar,asl,ba",
+                              help="Comma-separated tasks to train in stage 2: ar,asl,ba (default: all)")
     known, remaining = extra_parser.parse_known_args()
 
     # parse_args_and_config handles --cfg and key=value overrides
@@ -337,6 +378,7 @@ def main():
     # ── Build shared models ───────────────────────────────────────────────────
     phi = CrossModalStudentPhi(
         n_classes=int(cfg.model.n_classes_ar),
+        n_classes_noun=int(getattr(cfg.model, "n_classes_noun", 300)),
         d=d,
         audio_channels=int(cfg.model.audio_channels),
         behavior_dim=int(cfg.model.behavior_dim),
@@ -344,16 +386,22 @@ def main():
         dropout=float(cfg.model.dropout),
     ).to(device)
 
-    if known.ckpt_phi:
-        from utils.ckpt import load_checkpoint
-        load_checkpoint(known.ckpt_phi, phi, device=device, strict=False)
-
     pi_ar = PolicyNetAR(d_feat=d, n_modalities=3).to(device)
     pi_ab = PolicyNetASL_BA(
         d_feat=d, n_modalities=3,
         n_classes_asl=int(cfg.model.n_classes_asl),
         n_classes_ba=int(cfg.model.n_classes_ba),
     ).to(device)
+
+    if known.ckpt_phi:
+        from utils.ckpt import load_checkpoint
+        load_checkpoint(known.ckpt_phi, phi, device=device, strict=False)
+    if known.ckpt_pi_ar:
+        from utils.ckpt import load_checkpoint
+        load_checkpoint(known.ckpt_pi_ar, pi_ar, device=device, strict=False)
+    if known.ckpt_pi_ab:
+        from utils.ckpt import load_checkpoint
+        load_checkpoint(known.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
     # ── Teachers ─────────────────────────────────────────────────────────────
     teacher = TIMTeacher(
@@ -367,7 +415,8 @@ def main():
         run_stage1(cfg, phi, teacher, device, logger)
 
     if known.start_stage <= 2:
-        run_stage2(cfg, phi, pi_ar, pi_ab, device, logger)
+        train_tasks = [t.strip() for t in known.train_tasks.split(",")]
+        run_stage2(cfg, phi, pi_ar, pi_ab, device, logger, train_tasks=train_tasks)
 
     if known.start_stage <= 3:
         run_stage3(cfg, phi, pi_ar, teacher, device, logger)

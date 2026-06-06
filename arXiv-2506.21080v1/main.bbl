@@ -1,0 +1,649 @@
+\begin{thebibliography}{128}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Abrash(2021)]{abrash2021creating}
+Michael Abrash.
+\newblock Creating the future: Augmented reality, the next human-machine interface.
+\newblock In \emph{2021 IEEE International Electron Devices Meeting (IEDM)}, 2021.
+
+\bibitem[Aytar et~al.(2016)Aytar, Vondrick, and Torralba]{aytar2016soundnet}
+Yusuf Aytar, Carl Vondrick, and Antonio Torralba.
+\newblock Soundnet: Learning sound representations from unlabeled video.
+\newblock \emph{Advances in neural information processing systems}, 29, 2016.
+
+\bibitem[Bengio et~al.(2015)Bengio, Bacon, Pineau, and Precup]{bengio2015conditional}
+Emmanuel Bengio, Pierre-Luc Bacon, Joelle Pineau, and Doina Precup.
+\newblock Conditional computation in neural networks for faster models.
+\newblock \emph{arXiv preprint arXiv:1511.06297}, 2015.
+
+\bibitem[Bengio et~al.(2013)Bengio, L{\'e}onard, and Courville]{bengio2013estimating}
+Yoshua Bengio, Nicholas L{\'e}onard, and Aaron Courville.
+\newblock Estimating or propagating gradients through stochastic neurons for conditional computation.
+\newblock \emph{arXiv preprint arXiv:1308.3432}, 2013.
+
+\bibitem[Beyer et~al.(2022)Beyer, Zhai, Royer, Markeeva, Anil, and Kolesnikov]{beyer2022knowledge}
+Lucas Beyer, Xiaohua Zhai, Am{\'e}lie Royer, Larisa Markeeva, Rohan Anil, and Alexander Kolesnikov.
+\newblock Knowledge distillation: A good teacher is patient and consistent.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 10925--10934, 2022.
+
+\bibitem[Chalk et~al.(2024)Chalk, Huh, Kazakos, Zisserman, and Damen]{tim}
+Jacob Chalk, Jaesung Huh, Evangelos Kazakos, Andrew Zisserman, and Dima Damen.
+\newblock Tim: A time interval machine for audio-visual action recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 18153--18163, 2024.
+
+\bibitem[Chen et~al.(2021)Chen, Al-Halah, and Grauman]{avnav}
+Changan Chen, Ziad Al-Halah, and Kristen Grauman.
+\newblock Semantic audio-visual navigation.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 15516--15525, 2021.
+
+\bibitem[Chen et~al.(2023)Chen, Kao, He, Zhuo, Wen, Lee, and Chan]{chen2023run}
+Jierun Chen, Shiu-hong Kao, Hao He, Weipeng Zhuo, Song Wen, Chul-Ho Lee, and S-H~Gary Chan.
+\newblock Run, don't walk: chasing higher flops for faster neural networks.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 12021--12031, 2023.
+
+\bibitem[Chen et~al.(2019{\natexlab{a}})Chen, Yang, Emer, and Sze]{chen2019eyeriss}
+Yu-Hsin Chen, Tien-Ju Yang, Joel Emer, and Vivienne Sze.
+\newblock Eyeriss v2: A flexible accelerator for emerging deep neural networks on mobile devices.
+\newblock \emph{IEEE Journal on Emerging and Selected Topics in Circuits and Systems}, 2019{\natexlab{a}}.
+
+\bibitem[Chen et~al.(2019{\natexlab{b}})Chen, Li, Bengio, and Si]{geternet}
+Zhourong Chen, Yang Li, Samy Bengio, and Si Si.
+\newblock You look twice: Gaternet for dynamic filter selection in cnns.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 9172--9180, 2019{\natexlab{b}}.
+
+\bibitem[Chowdhury et~al.(2021{\natexlab{a}})Chowdhury, Dasgupta, Das, and Bhattacharya]{listentopixel}
+Sanjoy Chowdhury, Subhrajyoti Dasgupta, Sudip Das, and Ujjwal Bhattacharya.
+\newblock Listen to the pixels.
+\newblock In \emph{2021 IEEE International Conference on Image Processing (ICIP)}, pages 2568--2572. IEEE, 2021{\natexlab{a}}.
+
+\bibitem[Chowdhury et~al.(2021{\natexlab{b}})Chowdhury, Patra, Dasgupta, and Bhattacharya]{audvisum}
+Sanjoy Chowdhury, Aditya Patra, Subhrajyoti Dasgupta, and Ujjwal Bhattacharya.
+\newblock Audvisum: Self-supervised deep reinforcement learning for diverse audio-visual summary generation.
+\newblock In \emph{BMVC}, page 315, 2021{\natexlab{b}}.
+
+\bibitem[Chowdhury et~al.(2023{\natexlab{a}})Chowdhury, Ghosh, Dasgupta, Ratnarajah, Tyagi, and Manocha]{adverb}
+Sanjoy Chowdhury, Sreyan Ghosh, Subhrajyoti Dasgupta, Anton Ratnarajah, Utkarsh Tyagi, and Dinesh Manocha.
+\newblock Adverb: Visually guided audio dereverberation.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 7884--7896, 2023{\natexlab{a}}.
+
+\bibitem[Chowdhury et~al.(2023{\natexlab{b}})Chowdhury, Nag, and Manocha]{apollo}
+Sanjoy Chowdhury, Sayan Nag, and Dinesh Manocha.
+\newblock Apollo: unified adapter and prompt learning for vision language models.
+\newblock \emph{arXiv preprint arXiv:2312.01564}, 2023{\natexlab{b}}.
+
+\bibitem[Chowdhury et~al.(2024{\natexlab{a}})Chowdhury, Nag, Dasgupta, Chen, Elhoseiny, Gao, and Manocha]{meerkat}
+Sanjoy Chowdhury, Sayan Nag, Subhrajyoti Dasgupta, Jun Chen, Mohamed Elhoseiny, Ruohan Gao, and Dinesh Manocha.
+\newblock Meerkat: Audio-visual large language model for grounding in space and time.
+\newblock In \emph{European Conference on Computer Vision}, pages 52--70. Springer, 2024{\natexlab{a}}.
+
+\bibitem[Chowdhury et~al.(2024{\natexlab{b}})Chowdhury, Nag, Joseph, Srinivasan, and Manocha]{melfusion}
+Sanjoy Chowdhury, Sayan Nag, KJ Joseph, Balaji~Vasan Srinivasan, and Dinesh Manocha.
+\newblock Melfusion: Synthesizing music from image and language cues using diffusion models.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 26826--26835, 2024{\natexlab{b}}.
+
+\bibitem[Chowdhury et~al.(2025{\natexlab{a}})Chowdhury, Elmoghany, Abeysinghe, Fei, Nag, Khan, Elhoseiny, and Manocha]{magnet}
+Sanjoy Chowdhury, Mohamed Elmoghany, Yohan Abeysinghe, Junjie Fei, Sayan Nag, Salman Khan, Mohamed Elhoseiny, and Dinesh Manocha.
+\newblock Magnet: A multi-agent framework for finding audio-visual needles by reasoning over multi-video haystacks.
+\newblock \emph{arXiv preprint arXiv:2506.07016}, 2025{\natexlab{a}}.
+
+\bibitem[Chowdhury et~al.(2025{\natexlab{b}})Chowdhury, Gani, Anand, Nag, Gao, Elhoseiny, Khan, and Manocha]{aurelia}
+Sanjoy Chowdhury, Hanan Gani, Nishit Anand, Sayan Nag, Ruohan Gao, Mohamed Elhoseiny, Salman Khan, and Dinesh Manocha.
+\newblock Aurelia: Test-time reasoning distillation in audio-visual llms.
+\newblock \emph{arXiv preprint arXiv:2503.23219}, 2025{\natexlab{b}}.
+
+\bibitem[Chowdhury et~al.(2025{\natexlab{c}})Chowdhury, Nag, Dasgupta, Wang, Elhoseiny, Gao, and Manocha]{avtrustbench}
+Sanjoy Chowdhury, Sayan Nag, Subhrajyoti Dasgupta, Yaoting Wang, Mohamed Elhoseiny, Ruohan Gao, and Dinesh Manocha.
+\newblock Avtrustbench: Assessing and enhancing reliability and robustness in audio-visual llms.
+\newblock \emph{arXiv preprint arXiv:2501.02135}, 2025{\natexlab{c}}.
+
+\bibitem[Damen et~al.(2022{\natexlab{a}})Damen, Doughty, Farinella, Furnari, Kazakos, Ma, Moltisanti, Munro, Perrett, Price, et~al.]{damen2022rescaling}
+Dima Damen, Hazel Doughty, Giovanni~Maria Farinella, Antonino Furnari, Evangelos Kazakos, Jian Ma, Davide Moltisanti, Jonathan Munro, Toby Perrett, Will Price, et~al.
+\newblock Rescaling egocentric vision: Collection, pipeline and challenges for epic-kitchens-100.
+\newblock \emph{International Journal of Computer Vision}, pages 1--23, 2022{\natexlab{a}}.
+
+\bibitem[Damen et~al.(2022{\natexlab{b}})Damen, Doughty, Farinella, Furnari, Kazakos, Ma, Moltisanti, Munro, Perrett, Price, et~al.]{epickitchens}
+Dima Damen, Hazel Doughty, Giovanni~Maria Farinella, Antonino Furnari, Evangelos Kazakos, Jian Ma, Davide Moltisanti, Jonathan Munro, Toby Perrett, Will Price, et~al.
+\newblock Rescaling egocentric vision: Collection, pipeline and challenges for epic-kitchens-100.
+\newblock \emph{International Journal of Computer Vision}, pages 1--23, 2022{\natexlab{b}}.
+
+\bibitem[Datta et~al.(2022{\natexlab{a}})Datta, Etchart, Yadav, Hedau, Natarajan, and Chang]{asd-transformer}
+Gourav Datta, Tyler Etchart, Vivek Yadav, Varsha Hedau, Pradeep Natarajan, and Shih-Fu Chang.
+\newblock Asd-transformer: Efficient active speaker detection using self and multimodal transformers.
+\newblock In \emph{ICASSP 2022-2022 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)}, pages 4568--4572. IEEE, 2022{\natexlab{a}}.
+
+\bibitem[Datta et~al.(2022{\natexlab{b}})Datta, Dharur, Cartillier, Desai, Khanna, Batra, and Parikh]{datta2022episodic}
+Samyak Datta, Sameer Dharur, Vincent Cartillier, Ruta Desai, Mukul Khanna, Dhruv Batra, and Devi Parikh.
+\newblock Episodic memory question answering.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 19119--19128, 2022{\natexlab{b}}.
+
+\bibitem[Dessalene et~al.(2021)Dessalene, Devaraj, Maynord, Ferm{\"u}ller, and Aloimonos]{dessalene2021forecasting}
+Eadom Dessalene, Chinmaya Devaraj, Michael Maynord, Cornelia Ferm{\"u}ller, and Yiannis Aloimonos.
+\newblock Forecasting action through contact representations from first person video.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 45\penalty0 (6):\penalty0 6703--6714, 2021.
+
+\bibitem[Donley et~al.(2021)Donley, Tourbabin, Lee, Broyles, Jiang, Shen, Pantic, Ithapu, and Mehra]{easycom}
+Jacob Donley, Vladimir Tourbabin, Jung-Suk Lee, Mark Broyles, Hao Jiang, Jie Shen, Maja Pantic, Vamsi~Krishna Ithapu, and Ravish Mehra.
+\newblock Easycom: An augmented reality dataset to support algorithms for easy communication in noisy environments.
+\newblock \emph{arXiv preprint arXiv:2107.04174}, 2021.
+
+\bibitem[Dorbala et~al.(2024)Dorbala, Chowdhury, and Manocha]{vlmnav}
+Vishnu~Sashank Dorbala, Sanjoy Chowdhury, and Dinesh Manocha.
+\newblock Can llms generate human-like wayfinding instructions? towards platform-agnostic embodied instruction synthesis.
+\newblock \emph{arXiv preprint arXiv:2403.11487}, 2024.
+
+\bibitem[Fan et~al.(2021)Fan, Xiong, Mangalam, Li, Yan, Malik, and Feichtenhofer]{fan2021multiscale}
+Haoqi Fan, Bo Xiong, Karttikeya Mangalam, Yanghao Li, Zhicheng Yan, Jitendra Malik, and Christoph Feichtenhofer.
+\newblock Multiscale vision transformers.
+\newblock In \emph{Proceedings of the IEEE/CVF international conference on computer vision}, pages 6824--6835, 2021.
+
+\bibitem[Fathi and Rehg(2013)]{fathi2013modeling}
+Alireza Fathi and James~M Rehg.
+\newblock Modeling actions through state changes.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition}, pages 2579--2586, 2013.
+
+\bibitem[Feichtenhofer(2020)]{feichtenhofer2020x3d}
+Christoph Feichtenhofer.
+\newblock X3d: Expanding architectures for efficient video recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 203--213, 2020.
+
+\bibitem[Figurnov et~al.(2017)Figurnov, Collins, Zhu, Zhang, Huang, Vetrov, and Salakhutdinov]{figurnov2017spatially}
+Michael Figurnov, Maxwell~D Collins, Yukun Zhu, Li Zhang, Jonathan Huang, Dmitry Vetrov, and Ruslan Salakhutdinov.
+\newblock Spatially adaptive computation time for residual networks.
+\newblock In \emph{Proceedings of the IEEE conference on computer vision and pattern recognition}, pages 1039--1048, 2017.
+
+\bibitem[Gan et~al.(2019)Gan, Zhao, Chen, Cox, and Torralba]{gan2019self}
+Chuang Gan, Hang Zhao, Peihao Chen, David Cox, and Antonio Torralba.
+\newblock Self-supervised moving vehicle tracking with stereo sound.
+\newblock In \emph{Proceedings of the IEEE/CVF international conference on computer vision}, pages 7053--7062, 2019.
+
+\bibitem[Gao et~al.(2024)Gao, Yang, Gong, and Li]{gao2024audio}
+Junyu Gao, Hao Yang, Maoguo Gong, and Xuelong Li.
+\newblock Audio--visual representation learning for anomaly events detection in crowds.
+\newblock \emph{Neurocomputing}, 582:\penalty0 127489, 2024.
+
+\bibitem[Gao et~al.(2018)Gao, Yu, Li, Morariu, and Davis]{gao2018dynamic}
+Mingfei Gao, Ruichi Yu, Ang Li, Vlad~I Morariu, and Larry~S Davis.
+\newblock Dynamic zoom-in network for fast object detection in large images.
+\newblock In \emph{Proceedings of the IEEE conference on computer vision and pattern recognition}, pages 6926--6935, 2018.
+
+\bibitem[Gao et~al.(2020)Gao, Oh, Grauman, and Torresani]{listentolook}
+Ruohan Gao, Tae-Hyun Oh, Kristen Grauman, and Lorenzo Torresani.
+\newblock Listen to look: Action recognition by previewing audio.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 10457--10467, 2020.
+
+\bibitem[Garcia et~al.(2018)Garcia, Morerio, and Murino]{garcia2018modality}
+Nuno~C Garcia, Pietro Morerio, and Vittorio Murino.
+\newblock Modality distillation with multiple stream networks for action recognition.
+\newblock In \emph{Proceedings of the European Conference on Computer Vision (ECCV)}, pages 103--118, 2018.
+
+\bibitem[Gardner et~al.(2018)Gardner, Pleiss, Weinberger, Bindel, and Wilson]{gardner2018gpytorch}
+Jacob Gardner, Geoff Pleiss, Kilian~Q Weinberger, David Bindel, and Andrew~G Wilson.
+\newblock Gpytorch: Blackbox matrix-matrix gaussian process inference with gpu acceleration.
+\newblock \emph{Advances in neural information processing systems}, 31, 2018.
+
+\bibitem[Ghodrati et~al.(2021)Ghodrati, Bejnordi, and Habibian]{frameexit}
+Amir Ghodrati, Babak~Ehteshami Bejnordi, and Amirhossein Habibian.
+\newblock Frameexit: Conditional early exiting for efficient video recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 15608--15618, 2021.
+
+\bibitem[Girdhar et~al.(2022)Girdhar, Singh, Ravi, van~der Maaten, Joulin, and Misra]{omnivore}
+Rohit Girdhar, Mannat Singh, Nikhila Ravi, Laurens van~der Maaten, Armand Joulin, and Ishan Misra.
+\newblock Omnivore: A single model for many visual modalities.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 16102--16112, 2022.
+
+\bibitem[Grauman et~al.(2022)Grauman, Westbury, Byrne, Chavis, Furnari, Girdhar, Hamburger, Jiang, Liu, Liu, Martin, Nagarajan, Radosavovic, Ramakrishnan, Ryan, Sharma, Wray, Xu, Xu, Zhao, Bansal, Batra, Cartillier, Crane, Do, Doulaty, Erapalli, Feichtenhofer, Fragomeni, Fu, Gebreselasie, Gonz\'alez, Hillis, Huang, Huang, Jia, Khoo, Kol\'a\v{r}, Kottur, Kumar, Landini, Li, Li, Li, Mangalam, Modhugu, Munro, Murrell, Nishiyasu, Price, Ruiz, Ramazanova, Sari, Somasundaram, Southerland, Sugano, Tao, Vo, Wang, Wu, Yagi, Zhao, Zhu, Arbel\'aez, Crandall, Damen, Farinella, Fuegen, Ghanem, Ithapu, Jawahar, Joo, Kitani, Li, Newcombe, Oliva, Park, Rehg, Sato, Shi, Shou, Torralba, Torresani, Yan, and Malik]{grauman2022ego4d}
+Kristen Grauman, Andrew Westbury, Eugene Byrne, Zachary Chavis, Antonino Furnari, Rohit Girdhar, Jackson Hamburger, Hao Jiang, Miao Liu, Xingyu Liu, Miguel Martin, Tushar Nagarajan, Ilija Radosavovic, Santhosh~Kumar Ramakrishnan, Fiona Ryan, Jayant Sharma, Michael Wray, Mengmeng Xu, Eric~Zhongcong Xu, Chen Zhao, Siddhant Bansal, Dhruv Batra, Vincent Cartillier, Sean Crane, Tien Do, Morrie Doulaty, Akshay Erapalli, Christoph Feichtenhofer, Adriano Fragomeni, Qichen Fu, Abrham Gebreselasie, Cristina Gonz\'alez, James Hillis, Xuhua Huang, Yifei Huang, Wenqi Jia, Weslie Khoo, J\'achym Kol\'a\v{r}, Satwik Kottur, Anurag Kumar, Federico Landini, Chao Li, Yanghao Li, Zhenqiang Li, Karttikeya Mangalam, Raghava Modhugu, Jonathan Munro, Tullie Murrell, Takumi Nishiyasu, Will Price, Paola Ruiz, Merey Ramazanova, Leda Sari, Kiran Somasundaram, Audrey Southerland, Yusuke Sugano, Ruijie Tao, Minh Vo, Yuchen Wang, Xindi Wu, Takuma Yagi, Ziwei Zhao, Yunyi Zhu, Pablo Arbel\'aez, David Crandall, Dima Damen, Giovanni~Maria
+  Farinella, Christian Fuegen, Bernard Ghanem, Vamsi~Krishna Ithapu, C.~V. Jawahar, Hanbyul Joo, Kris Kitani, Haizhou Li, Richard Newcombe, Aude Oliva, Hyun~Soo Park, James~M. Rehg, Yoichi Sato, Jianbo Shi, Mike~Zheng Shou, Antonio Torralba, Lorenzo Torresani, Mingfei Yan, and Jitendra Malik.
+\newblock Ego4{D}: Around the world in 3,000 hours of egocentric video.
+\newblock In \emph{CVPR}, 2022.
+
+\bibitem[Grauman et~al.(2024{\natexlab{a}})Grauman, Westbury, Torresani, Kitani, Malik, Afouras, Ashutosh, Baiyya, Bansal, Boote, et~al.]{egoexo4d}
+Kristen Grauman, Andrew Westbury, Lorenzo Torresani, Kris Kitani, Jitendra Malik, Triantafyllos Afouras, Kumar Ashutosh, Vijay Baiyya, Siddhant Bansal, Bikram Boote, et~al.
+\newblock Ego-exo4d: Understanding skilled human activity from first-and third-person perspectives.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 19383--19400, 2024{\natexlab{a}}.
+
+\bibitem[Grauman et~al.(2024{\natexlab{b}})Grauman, Westbury, Torresani, Kitani, Malik, Afouras, Ashutosh, Baiyya, Bansal, Boote, et~al.]{grauman2024ego}
+Kristen Grauman, Andrew Westbury, Lorenzo Torresani, Kris Kitani, Jitendra Malik, Triantafyllos Afouras, Kumar Ashutosh, Vijay Baiyya, Siddhant Bansal, Bikram Boote, et~al.
+\newblock Ego-exo4d: Understanding skilled human activity from first-and third-person perspectives.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 19383--19400, 2024{\natexlab{b}}.
+
+\bibitem[Graves(2016)]{graves2016adaptive}
+Alex Graves.
+\newblock Adaptive computation time for recurrent neural networks.
+\newblock \emph{arXiv preprint arXiv:1603.08983}, 2016.
+
+\bibitem[Guo et~al.(2019)Guo, Shi, Kumar, Grauman, Rosing, and Feris]{spottune}
+Yunhui Guo, Honghui Shi, Abhishek Kumar, Kristen Grauman, Tajana Rosing, and Rogerio Feris.
+\newblock Spottune: transfer learning through adaptive fine-tuning.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 4805--4814, 2019.
+
+\bibitem[Gupta et~al.(2016)Gupta, Hoffman, and Malik]{gupta2016cross}
+Saurabh Gupta, Judy Hoffman, and Jitendra Malik.
+\newblock Cross modal distillation for supervision transfer.
+\newblock In \emph{Proceedings of the IEEE conference on computer vision and pattern recognition}, pages 2827--2836, 2016.
+
+\bibitem[He et~al.(2019)He, Girshick, and Doll{\'a}r]{he2019rethinking}
+Kaiming He, Ross Girshick, and Piotr Doll{\'a}r.
+\newblock Rethinking imagenet pre-training.
+\newblock In \emph{Proceedings of the IEEE/CVF international conference on computer vision}, pages 4918--4927, 2019.
+
+\bibitem[Herath et~al.(2020)Herath, Yan, and Furukawa]{herath2020ronin}
+Sachini Herath, Hang Yan, and Yasutaka Furukawa.
+\newblock Ronin: Robust neural inertial navigation in the wild: Benchmark, evaluations, \& new methods.
+\newblock In \emph{2020 IEEE international conference on robotics and automation (ICRA)}, pages 3146--3152. IEEE, 2020.
+
+\bibitem[Herzig et~al.(2022)Herzig, Ben-Avraham, Mangalam, Bar, Chechik, Rohrbach, Darrell, and Globerson]{herzig2022object}
+Roei Herzig, Elad Ben-Avraham, Karttikeya Mangalam, Amir Bar, Gal Chechik, Anna Rohrbach, Trevor Darrell, and Amir Globerson.
+\newblock Object-region video transformers.
+\newblock In \emph{Proceedings of the ieee/cvf conference on computer vision and pattern recognition}, pages 3148--3159, 2022.
+
+\bibitem[Hinton(2015)]{knowledgedistillation}
+Geoffrey Hinton.
+\newblock Distilling the knowledge in a neural network.
+\newblock \emph{arXiv preprint arXiv:1503.02531}, 2015.
+
+\bibitem[Hinton et~al.(2015)Hinton, Vinyals, and Dean]{hinton2015distilling}
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean.
+\newblock Distilling the knowledge in a neural network.
+\newblock \emph{arXiv preprint arXiv:1503.02531}, 2015.
+
+\bibitem[Hua et~al.(2019)Hua, Zhou, De~Sa, Zhang, and Suh]{hua2019channel}
+Weizhe Hua, Yuan Zhou, Christopher~M De~Sa, Zhiru Zhang, and G~Edward Suh.
+\newblock Channel gating neural networks.
+\newblock \emph{Advances in Neural Information Processing Systems}, 32, 2019.
+
+\bibitem[Huang et~al.(2020)Huang, Cai, Li, Lu, and Sato]{huang2020mutual}
+Yifei Huang, Minjie Cai, Zhenqiang Li, Feng Lu, and Yoichi Sato.
+\newblock Mutual context network for jointly estimating egocentric gaze and action.
+\newblock \emph{IEEE Transactions on Image Processing}, 29:\penalty0 7795--7806, 2020.
+
+\bibitem[Jang et~al.(2016)Jang, Gu, and Poole]{jang2016categorical}
+Eric Jang, Shixiang Gu, and Ben Poole.
+\newblock Categorical reparameterization with gumbel-softmax.
+\newblock \emph{arXiv preprint arXiv:1611.01144}, 2016.
+
+\bibitem[Jia et~al.(2024)Jia, Liu, Jiang, Ananthabhotla, Rehg, Ithapu, and Gao]{jia2024avgraph}
+Wenqi Jia, Miao Liu, Hao Jiang, Ishwarya Ananthabhotla, James~M Rehg, Vamsi~Krishna Ithapu, and Ruohan Gao.
+\newblock The audio-visual conversational graph: From an egocentric-exocentric perspective.
+\newblock In \emph{CVPR}, 2024.
+
+\bibitem[Jiang et~al.(2022)Jiang, Murdock, and Ithapu]{jiang2022egocentric}
+Hao Jiang, Calvin Murdock, and Vamsi~Krishna Ithapu.
+\newblock Egocentric deep multi-channel audio-visual active speaker localization.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 10544--10552, 2022.
+
+\bibitem[Kapidis et~al.(2019)Kapidis, Poppe, Van~Dam, Noldus, and Veltkamp]{kapidis2019multitask}
+Georgios Kapidis, Ronald Poppe, Elsbeth Van~Dam, Lucas Noldus, and Remco Veltkamp.
+\newblock Multitask learning to improve egocentric action recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision Workshops}, pages 0--0, 2019.
+
+\bibitem[Kazakos et~al.(2019{\natexlab{a}})Kazakos, Nagrani, Zisserman, and Damen]{epic-fusion}
+Evangelos Kazakos, Arsha Nagrani, Andrew Zisserman, and Dima Damen.
+\newblock Epic-fusion: Audio-visual temporal binding for egocentric action recognition.
+\newblock In \emph{ICCV}, 2019{\natexlab{a}}.
+
+\bibitem[Kazakos et~al.(2019{\natexlab{b}})Kazakos, Nagrani, Zisserman, and Damen]{kazakos2019epic}
+Evangelos Kazakos, Arsha Nagrani, Andrew Zisserman, and Dima Damen.
+\newblock Epic-fusion: Audio-visual temporal binding for egocentric action recognition.
+\newblock In \emph{Proceedings of the IEEE International Conference on Computer Vision}, pages 5492--5501, 2019{\natexlab{b}}.
+
+\bibitem[Kim et~al.(2021)Kim, Jones, and Hager]{kim2021motion}
+Tae~Soo Kim, Jonathan Jones, and Gregory~D Hager.
+\newblock Motion guided attention fusion to recognize interactions from videos.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 13076--13086, 2021.
+
+\bibitem[Kondratyuk et~al.(2021)Kondratyuk, Yuan, Li, Zhang, Tan, Brown, and Gong]{kondratyuk2021movinets}
+Dan Kondratyuk, Liangzhe Yuan, Yandong Li, Li Zhang, Mingxing Tan, Matthew Brown, and Boqing Gong.
+\newblock Movinets: Mobile video networks for efficient video recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 16020--16030, 2021.
+
+\bibitem[Korbar et~al.(2019)Korbar, Tran, and Torresani]{korbar2019scsampler}
+Bruno Korbar, Du Tran, and Lorenzo Torresani.
+\newblock Scsampler: Sampling salient clips from video for efficient action recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 6232--6242, 2019.
+
+\bibitem[Lai et~al.(2022)Lai, Liu, Ryan, and Rehg]{lai2022eye}
+Bolin Lai, Miao Liu, Fiona Ryan, and James~M Rehg.
+\newblock In the eye of transformer: Global-local correlation for egocentric gaze estimation.
+\newblock \emph{arXiv preprint arXiv:2208.04464}, 2022.
+
+\bibitem[Li et~al.(2015)Li, Ye, and Rehg]{li2015delving}
+Yin Li, Zhefan Ye, and James~M Rehg.
+\newblock Delving into egocentric actions.
+\newblock In \emph{CVPR}, 2015.
+
+\bibitem[Li et~al.(2021)Li, Liu, and Rehg]{li2021eye}
+Yin Li, Miao Liu, and James~M Rehg.
+\newblock In the eye of the beholder: Gaze and actions in first person video.
+\newblock \emph{IEEE transactions on pattern analysis and machine intelligence}, 45\penalty0 (6):\penalty0 6731--6747, 2021.
+
+\bibitem[Li et~al.(2022)Li, Cao, Liang, Liang, Chen, Zhao, and Feng]{li2022egocentric}
+Yiming Li, Ziang Cao, Andrew Liang, Benjamin Liang, Luoyao Chen, Hang Zhao, and Chen Feng.
+\newblock Egocentric prediction of action target in 3d.
+\newblock In \emph{2022 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, pages 20971--20980. IEEE, 2022.
+
+\bibitem[Liao et~al.(2023)Liao, Duan, Feng, Zhao, Yang, and Chen]{liao2023light}
+Junhua Liao, Haihan Duan, Kanghui Feng, Wanbing Zhao, Yanbing Yang, and Liangyin Chen.
+\newblock A light weight model for active speaker detection.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 22932--22941, 2023.
+
+\bibitem[Liu et~al.(2022)Liu, Tripathi, Majumdar, and Wang]{liu2022joint}
+Shaowei Liu, Subarna Tripathi, Somdeb Majumdar, and Xiaolong Wang.
+\newblock Joint hand motion and interaction hotspots prediction from egocentric videos.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 3282--3292, 2022.
+
+\bibitem[Liu et~al.(2017)Liu, Wei, and Zhu]{liu2017jointly}
+Yang Liu, Ping Wei, and Song-Chun Zhu.
+\newblock Jointly recognizing object fluents and tasks in egocentric videos.
+\newblock In \emph{Proceedings of the IEEE International Conference on Computer Vision}, pages 2924--2932, 2017.
+
+\bibitem[Liu et~al.(2021)Liu, Qi, and Fu]{liu20213d}
+Zhengzhe Liu, Xiaojuan Qi, and Chi-Wing Fu.
+\newblock 3d-to-2d distillation for indoor scene parsing.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 4464--4474, 2021.
+
+\bibitem[Lv et~al.(2024)Lv, Charron, Moulon, Gamino, Peng, Sweeney, Miller, Tang, Meissner, Dong, et~al.]{lv2024aria}
+Zhaoyang Lv, Nicholas Charron, Pierre Moulon, Alexander Gamino, Cheng Peng, Chris Sweeney, Edward Miller, Huixuan Tang, Jeff Meissner, Jing Dong, et~al.
+\newblock Aria everyday activities dataset.
+\newblock \emph{arXiv preprint arXiv:2402.13349}, 2024.
+
+\bibitem[Materzynska et~al.(2020)Materzynska, Xiao, Herzig, Xu, Wang, and Darrell]{materzynska2020something}
+Joanna Materzynska, Tete Xiao, Roei Herzig, Huijuan Xu, Xiaolong Wang, and Trevor Darrell.
+\newblock Something-else: Compositional action recognition with spatial-temporal interaction networks.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 1049--1059, 2020.
+
+\bibitem[McGill and Perona(2017)]{mcgill2017deciding}
+Mason McGill and Pietro Perona.
+\newblock Deciding how to decide: Dynamic routing in artificial neural networks.
+\newblock In \emph{International Conference on Machine Learning}, pages 2363--2372. PMLR, 2017.
+
+\bibitem[Mei et~al.(2024)Mei, Nagaraja, Le~Lan, Ni, Chang, Shi, and Chandra]{foleygen}
+Xinhao Mei, Varun Nagaraja, Gael Le~Lan, Zhaoheng Ni, Ernie Chang, Yangyang Shi, and Vikas Chandra.
+\newblock Foleygen: Visually-guided audio generation.
+\newblock In \emph{2024 IEEE 34th International Workshop on Machine Learning for Signal Processing (MLSP)}, pages 1--6. IEEE, 2024.
+
+\bibitem[Meng et~al.(2020)Meng, Lin, Panda, Sattigeri, Karlinsky, Oliva, Saenko, and Feris]{meng2020ar}
+Yue Meng, Chung-Ching Lin, Rameswar Panda, Prasanna Sattigeri, Leonid Karlinsky, Aude Oliva, Kate Saenko, and Rogerio Feris.
+\newblock Ar-net: Adaptive frame resolution for efficient action recognition.
+\newblock In \emph{ECCV 2020}, 2020.
+
+\bibitem[Meng et~al.(2021)Meng, Panda, Lin, Sattigeri, Karlinsky, Saenko, Oliva, and Feris]{adafuse}
+Yue Meng, Rameswar Panda, Chung-Ching Lin, Prasanna Sattigeri, Leonid Karlinsky, Kate Saenko, Aude Oliva, and Rogerio Feris.
+\newblock Adafuse: Adaptive temporal fusion network for efficient action recognition.
+\newblock \emph{arXiv preprint arXiv:2102.05775}, 2021.
+
+\bibitem[Min and Corso(2021)]{min2021integrating}
+Kyle Min and Jason~J Corso.
+\newblock Integrating human gaze into attention for egocentric activity recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision}, pages 1069--1078, 2021.
+
+\bibitem[Mittal et~al.(2024)Mittal, Chowdhury, Guhan, Chelluri, and Manocha]{intentometer}
+Trisha Mittal, Sanjoy Chowdhury, Pooja Guhan, Snikitha Chelluri, and Dinesh Manocha.
+\newblock Towards determining perceived audience intent for multimodal social media posts using the theory of reasoned action.
+\newblock \emph{Scientific Reports}, 14\penalty0 (1):\penalty0 10606, 2024.
+
+\bibitem[Nag et~al.(2024)Nag, Goswami, and Karanam]{safari}
+Sayan Nag, Koustava Goswami, and Srikrishna Karanam.
+\newblock Safari: Adaptive sequence transformer for weakly supervised referring expression segmentation.
+\newblock In \emph{European Conference on Computer Vision}, pages 485--503. Springer, 2024.
+
+\bibitem[Nagrani et~al.(2021)Nagrani, Yang, Arnab, Jansen, Schmid, and Sun]{nagrani2021attention}
+Arsha Nagrani, Shan Yang, Anurag Arnab, Aren Jansen, Cordelia Schmid, and Chen Sun.
+\newblock Attention bottlenecks for multimodal fusion.
+\newblock \emph{Advances in neural information processing systems}, 34:\penalty0 14200--14213, 2021.
+
+\bibitem[Najibi et~al.(2019)Najibi, Singh, and Davis]{najibi2019autofocus}
+Mahyar Najibi, Bharat Singh, and Larry~S Davis.
+\newblock Autofocus: Efficient multi-scale inference.
+\newblock In \emph{Proceedings of the IEEE/CVF international conference on computer vision}, pages 9745--9755, 2019.
+
+\bibitem[Panda et~al.(2021)Panda, Chen, Fan, Sun, Saenko, Oliva, and Feris]{adamml}
+Rameswar Panda, Chun-Fu~Richard Chen, Quanfu Fan, Ximeng Sun, Kate Saenko, Aude Oliva, and Rogerio Feris.
+\newblock Adamml: Adaptive multi-modal learning for efficient video recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF international conference on computer vision}, pages 7576--7585, 2021.
+
+\bibitem[Park et~al.(2022)Park, Woo, Oh, Kweon, and Lee]{park2022per}
+Kwanyong Park, Sanghyun Woo, Seoung~Wug Oh, In~So Kweon, and Joon-Young Lee.
+\newblock Per-clip video object segmentation.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 1352--1361, 2022.
+
+\bibitem[Park et~al.(2019)Park, Kim, Lu, and Cho]{park2019relational}
+Wonpyo Park, Dongju Kim, Yan Lu, and Minsu Cho.
+\newblock Relational knowledge distillation.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 3967--3976, 2019.
+
+\bibitem[Patraucean et~al.(2024)Patraucean, Smaira, Gupta, Recasens, Markeeva, Banarse, Koppula, Malinowski, Yang, Doersch, et~al.]{perceptiontest}
+Viorica Patraucean, Lucas Smaira, Ankush Gupta, Adria Recasens, Larisa Markeeva, Dylan Banarse, Skanda Koppula, Mateusz Malinowski, Yi Yang, Carl Doersch, et~al.
+\newblock Perception test: A diagnostic benchmark for multimodal video models.
+\newblock \emph{Advances in Neural Information Processing Systems}, 36, 2024.
+
+\bibitem[Patrick et~al.(2021)Patrick, Campbell, Asano, Misra, Metze, Feichtenhofer, Vedaldi, and Henriques]{patrick2021keeping}
+Mandela Patrick, Dylan Campbell, Yuki Asano, Ishan Misra, Florian Metze, Christoph Feichtenhofer, Andrea Vedaldi, and Joao~F Henriques.
+\newblock Keeping your eye on the ball: Trajectory attention in video transformers.
+\newblock \emph{Advances in neural information processing systems}, 34:\penalty0 12493--12506, 2021.
+
+\bibitem[Pei et~al.(2023)Pei, Liu, Li, Shao, Xu, Dai, Lu, and Yan]{pei2023clipping}
+Renjing Pei, Jianzhuang Liu, Weimian Li, Bin Shao, Songcen Xu, Peng Dai, Juwei Lu, and Youliang Yan.
+\newblock Clipping: Distilling clip-based models with a student base for video-language retrieval.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 18983--18992, 2023.
+
+\bibitem[Plizzari et~al.(2022)Plizzari, Planamente, Goletto, Cannici, Gusso, Matteucci, and Caputo]{plizzari2022e2}
+Chiara Plizzari, Mirco Planamente, Gabriele Goletto, Marco Cannici, Emanuele Gusso, Matteo Matteucci, and Barbara Caputo.
+\newblock E2 (go) motion: Motion augmented event stream for egocentric action recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 19935--19947, 2022.
+
+\bibitem[Pramanick et~al.(2023{\natexlab{a}})Pramanick, Han, Hou, Nag, Lim, Ballas, Wang, Chellappa, and Almahairi]{vistallm}
+Shraman Pramanick, Guangxing Han, Rui Hou, Sayan Nag, Ser-Nam Lim, Nicolas Ballas, Qifan Wang, Rama Chellappa, and Amjad Almahairi.
+\newblock Jack of all tasks, master of many: Designing general-purpose coarse-to-fine vision-language model.
+\newblock \emph{arXiv preprint arXiv:2312.12423}, 2023{\natexlab{a}}.
+
+\bibitem[Pramanick et~al.(2023{\natexlab{b}})Pramanick, Jing, Nag, Zhu, Shah, LeCun, and Chellappa]{volta}
+Shraman Pramanick, Li Jing, Sayan Nag, Jiachen Zhu, Hardik~J Shah, Yann LeCun, and Rama Chellappa.
+\newblock Volta: Vision-language transformer with weakly-supervised local-feature alignment.
+\newblock \emph{Transactions on Machine Learning Research}, 2023{\natexlab{b}}.
+
+\bibitem[Pramanick et~al.(2023{\natexlab{c}})Pramanick, Song, Nag, Lin, Shah, Shou, Chellappa, and Zhang]{egovlpv2}
+Shraman Pramanick, Yale Song, Sayan Nag, Kevin~Qinghong Lin, Hardik Shah, Mike~Zheng Shou, Rama Chellappa, and Pengchuan Zhang.
+\newblock Egovlpv2: Egocentric video-language pre-training with fusion in the backbone.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 5285--5297, 2023{\natexlab{c}}.
+
+\bibitem[Prasad et~al.(2021)Prasad, Boregowda, Mitra, Chowdhury, et~al.]{vdesirr}
+BH Prasad, Lokesh~R Boregowda, Kaushik Mitra, Sanjoy Chowdhury, et~al.
+\newblock V-desirr: Very fast deep embedded single image reflection removal.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 2390--2399, 2021.
+
+\bibitem[Radevski et~al.(2021)Radevski, Moens, and Tuytelaars]{radevski2021revisiting}
+Gorjan Radevski, Marie-Francine Moens, and Tinne Tuytelaars.
+\newblock Revisiting spatio-temporal layouts for compositional action recognition.
+\newblock \emph{arXiv preprint arXiv:2111.01936}, 2021.
+
+\bibitem[Radevski et~al.(2023)Radevski, Grujicic, Blaschko, Moens, and Tuytelaars]{radevski2023multimodal}
+Gorjan Radevski, Dusan Grujicic, Matthew Blaschko, Marie-Francine Moens, and Tinne Tuytelaars.
+\newblock Multimodal distillation for egocentric action recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 5213--5224, 2023.
+
+\bibitem[Ren et~al.(2016)Ren, He, Girshick, and Sun]{ren2016faster}
+Shaoqing Ren, Kaiming He, Ross Girshick, and Jian Sun.
+\newblock Faster r-cnn: Towards real-time object detection with region proposal networks.
+\newblock \emph{IEEE transactions on pattern analysis and machine intelligence}, 39\penalty0 (6):\penalty0 1137--1149, 2016.
+
+\bibitem[Shu et~al.(2021)Shu, Liu, Gao, Yan, and Shen]{shu2021channel}
+Changyong Shu, Yifan Liu, Jianfei Gao, Zheng Yan, and Chunhua Shen.
+\newblock Channel-wise knowledge distillation for dense prediction.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 5311--5320, 2021.
+
+\bibitem[Sigurdsson et~al.(2018)Sigurdsson, Gupta, Schmid, Farhadi, and Alahari]{sigurdsson2018charades}
+Gunnar~A Sigurdsson, Abhinav Gupta, Cordelia Schmid, Ali Farhadi, and Karteek Alahari.
+\newblock Charades-ego: A large-scale dataset of paired third and first person videos.
+\newblock \emph{arXiv preprint arXiv:1804.09626}, 2018.
+
+\bibitem[Sudarsanam et~al.(2025)Sudarsanam, Mart{\'\i}n-Morat{\'o}, and Virtanen]{sudarsanam2025representation}
+Parthasaarathy Sudarsanam, Irene Mart{\'\i}n-Morat{\'o}, and Tuomas Virtanen.
+\newblock Representation learning for semantic alignment of language, audio, and visual modalities.
+\newblock \emph{arXiv preprint arXiv:2505.14562}, 2025.
+
+\bibitem[Sze et~al.(2020)Sze, Chen, Yang, and Emer]{sze2020evaluate}
+Vivienne Sze, Yu-Hsin Chen, Tien-Ju Yang, and Joel~S Emer.
+\newblock How to evaluate deep neural network processors: Tops/w (alone) considered harmful.
+\newblock \emph{IEEE Solid-State Circuits Magazine}, 2020.
+
+\bibitem[Tan et~al.(2023)Tan, Nagarajan, and Grauman]{egodistill}
+Shuhan Tan, Tushar Nagarajan, and Kristen Grauman.
+\newblock Egodistill: Egocentric head motion distillation for efficient video understanding.
+\newblock \emph{Advances in Neural Information Processing Systems}, 36:\penalty0 33485--33498, 2023.
+
+\bibitem[Tang et~al.(2024)Tang, Yang, Khademi, Liu, Zhu, and Bansal]{tang2024codi}
+Zineng Tang, Ziyi Yang, Mahmoud Khademi, Yang Liu, Chenguang Zhu, and Mohit Bansal.
+\newblock Codi-2: In-context interleaved and interactive any-to-any generation.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 27425--27434, 2024.
+
+\bibitem[Tao et~al.(2021)Tao, Pan, Das, Qian, Shou, and Li]{tao2021someone}
+Ruijie Tao, Zexu Pan, Rohan~Kumar Das, Xinyuan Qian, Mike~Zheng Shou, and Haizhou Li.
+\newblock Is someone speaking? exploring long-term temporal features for audio-visual active speaker detection.
+\newblock In \emph{Proceedings of the 29th ACM international conference on multimedia}, pages 3927--3935, 2021.
+
+\bibitem[Tekin et~al.(2019)Tekin, Bogo, and Pollefeys]{tekin2019h+}
+Bugra Tekin, Federica Bogo, and Marc Pollefeys.
+\newblock H+ o: Unified egocentric recognition of 3d hand-object poses and interactions.
+\newblock In \emph{Proceedings of the IEEE/CVF conference on computer vision and pattern recognition}, pages 4511--4520, 2019.
+
+\bibitem[Tian et~al.(2019)Tian, Krishnan, and Isola]{tian2019contrastive}
+Yonglong Tian, Dilip Krishnan, and Phillip Isola.
+\newblock Contrastive representation distillation.
+\newblock \emph{arXiv preprint arXiv:1910.10699}, 2019.
+
+\bibitem[Tian et~al.(2023)Tian, Yang, Zhang, Zhang, Liu, Xie, Que, and Wang]{tian2023view}
+Ye Tian, Mengyu Yang, Lanshan Zhang, Zhizhen Zhang, Yang Liu, Xiaohui Xie, Xirong Que, and Wendong Wang.
+\newblock View while moving: Efficient video recognition in long-untrimmed videos.
+\newblock In \emph{Proceedings of the 31st ACM International Conference on Multimedia}, pages 173--183, 2023.
+
+\bibitem[Tourbabin et~al.(2019)Tourbabin, Donley, Rafaely, and Mehra]{tourbabin2019direction}
+Vladimir Tourbabin, Jacob Donley, Boaz Rafaely, and Ravish Mehra.
+\newblock Direction of arrival estimation in highly reverberant environments using soft time-frequency mask.
+\newblock In \emph{2019 IEEE Workshop on Applications of Signal Processing to Audio and Acoustics (WASPAA)}, pages 383--387. IEEE, 2019.
+
+\bibitem[Tran et~al.(2018)Tran, Wang, Torresani, Ray, LeCun, and Paluri]{tran2018closer}
+Du Tran, Heng Wang, Lorenzo Torresani, Jamie Ray, Yann LeCun, and Manohar Paluri.
+\newblock A closer look at spatiotemporal convolutions for action recognition.
+\newblock In \emph{Proceedings of the IEEE conference on Computer Vision and Pattern Recognition}, pages 6450--6459, 2018.
+
+\bibitem[Vaswani(2017)]{transformers}
+A Vaswani.
+\newblock Attention is all you need.
+\newblock \emph{Advances in Neural Information Processing Systems}, 2017.
+
+\bibitem[Veit and Belongie(2018)]{veit2018convolutional}
+Andreas Veit and Serge Belongie.
+\newblock Convolutional networks with adaptive inference graphs.
+\newblock In \emph{Proceedings of the European conference on computer vision (ECCV)}, pages 3--18, 2018.
+
+\bibitem[Wang et~al.(2023)Wang, Singh, and Torresani]{ego-only}
+Huiyu Wang, Mitesh~Kumar Singh, and Lorenzo Torresani.
+\newblock Ego-only: Egocentric action detection without exocentric transferring.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision}, pages 5250--5261, 2023.
+
+\bibitem[Wang et~al.(2022{\natexlab{a}})Wang, Yang, Li, Liu, Wu, and Jiang]{wang2022efficient}
+Junke Wang, Xitong Yang, Hengduo Li, Li Liu, Zuxuan Wu, and Yu-Gang Jiang.
+\newblock Efficient video transformers with spatial-temporal token selection.
+\newblock In \emph{European Conference on Computer Vision}, pages 69--86. Springer, 2022{\natexlab{a}}.
+
+\bibitem[Wang et~al.(2019)Wang, Yuan, Zhang, and Feng]{wang2019distilling}
+Tao Wang, Li Yuan, Xiaopeng Zhang, and Jiashi Feng.
+\newblock Distilling object detectors with fine-grained feature imitation.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 4933--4942, 2019.
+
+\bibitem[Wang and Gupta(2018)]{wang2018videos}
+Xiaolong Wang and Abhinav Gupta.
+\newblock Videos as space-time region graphs.
+\newblock In \emph{Proceedings of the European conference on computer vision (ECCV)}, pages 399--417, 2018.
+
+\bibitem[Wang et~al.(2018)Wang, Yu, Dou, Darrell, and Gonzalez]{wang2018skipnet}
+Xin Wang, Fisher Yu, Zi-Yi Dou, Trevor Darrell, and Joseph~E Gonzalez.
+\newblock Skipnet: Learning dynamic routing in convolutional networks.
+\newblock In \emph{Proceedings of the European conference on computer vision (ECCV)}, pages 409--424, 2018.
+
+\bibitem[Wang et~al.(2024)Wang, Cheng, and Bertasius]{wang2024loconet}
+Xizi Wang, Feng Cheng, and Gedas Bertasius.
+\newblock Loconet: Long-short context network for active speaker detection.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 18462--18472, 2024.
+
+\bibitem[Wang et~al.(2021)Wang, Chen, Jiang, Song, Han, and Huang]{wang2021adaptive}
+Yulin Wang, Zhaoxi Chen, Haojun Jiang, Shiji Song, Yizeng Han, and Gao Huang.
+\newblock Adaptive focus for efficient video recognition.
+\newblock In \emph{proceedings of the IEEE/CVF international conference on computer vision}, pages 16249--16258, 2021.
+
+\bibitem[Wang et~al.(2022{\natexlab{b}})Wang, Yue, Lin, Jiang, Lai, Kulikov, Orlov, Shi, and Huang]{wang2022adafocus}
+Yulin Wang, Yang Yue, Yuanze Lin, Haojun Jiang, Zihang Lai, Victor Kulikov, Nikita Orlov, Humphrey Shi, and Gao Huang.
+\newblock Adafocus v2: End-to-end training of spatial dynamic networks for video recognition.
+\newblock In \emph{2022 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, pages 20030--20040. IEEE, 2022{\natexlab{b}}.
+
+\bibitem[Wu et~al.(2022{\natexlab{a}})Wu, Li, Mangalam, Fan, Xiong, Malik, and Feichtenhofer]{memvit}
+Chao-Yuan Wu, Yanghao Li, Karttikeya Mangalam, Haoqi Fan, Bo Xiong, Jitendra Malik, and Christoph Feichtenhofer.
+\newblock Memvit: Memory-augmented multiscale vision transformer for efficient long-term video recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 13587--13597, 2022{\natexlab{a}}.
+
+\bibitem[Wu et~al.(2022{\natexlab{b}})Wu, Li, Mangalam, Fan, Xiong, Malik, and Feichtenhofer]{wu2022memvit}
+Chao-Yuan Wu, Yanghao Li, Karttikeya Mangalam, Haoqi Fan, Bo Xiong, Jitendra Malik, and Christoph Feichtenhofer.
+\newblock Memvit: Memory-augmented multiscale vision transformer for efficient long-term video recognition.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 13587--13597, 2022{\natexlab{b}}.
+
+\bibitem[Wu et~al.(2023)Wu, Chowdhury, Shanmugaraja, Jacobs, and Sengupta]{maw}
+Jiaye Wu, Sanjoy Chowdhury, Hariharmano Shanmugaraja, David Jacobs, and Soumyadip Sengupta.
+\newblock Measured albedo in the wild: Filling the gap in intrinsics evaluation.
+\newblock In \emph{2023 IEEE International Conference on Computational Photography (ICCP)}, pages 1--12. IEEE, 2023.
+
+\bibitem[Wu et~al.(2018)Wu, Nagarajan, Kumar, Rennie, Davis, Grauman, and Feris]{blockdrop}
+Zuxuan Wu, Tushar Nagarajan, Abhishek Kumar, Steven Rennie, Larry~S Davis, Kristen Grauman, and Rogerio Feris.
+\newblock Blockdrop: Dynamic inference paths in residual networks.
+\newblock In \emph{Proceedings of the IEEE conference on computer vision and pattern recognition}, pages 8817--8826, 2018.
+
+\bibitem[Wu et~al.(2019)Wu, Xiong, Ma, Socher, and Davis]{wu2019adaframe}
+Zuxuan Wu, Caiming Xiong, Chih-Yao Ma, Richard Socher, and Larry~S Davis.
+\newblock Adaframe: Adaptive frame selection for fast video recognition.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition}, pages 1278--1287, 2019.
+
+\bibitem[Wuerkaixi et~al.(2022)Wuerkaixi, Zhang, Duan, and Zhang]{wuerkaixi2022rethinking}
+Abudukelimu Wuerkaixi, You Zhang, Zhiyao Duan, and Changshui Zhang.
+\newblock Rethinking audio-visual synchronization for active speaker detection.
+\newblock In \emph{2022 IEEE 32nd International Workshop on Machine Learning for Signal Processing (MLSP)}, pages 01--06. IEEE, 2022.
+
+\bibitem[Yang et~al.(2022)Yang, Chen, and Kim]{yang2022efficient}
+Mingyu Yang, Yu Chen, and Hun-Seok Kim.
+\newblock Efficient deep visual and inertial odometry with adaptive visual modality selection.
+\newblock In \emph{European Conference on Computer Vision}, pages 233--250. Springer, 2022.
+
+\bibitem[Yang et~al.(2021)Yang, Fan, Torresani, Davis, and Wang]{yang2021beyond}
+Xitong Yang, Haoqi Fan, Lorenzo Torresani, Larry~S Davis, and Heng Wang.
+\newblock Beyond short clips: End-to-end video-level learning with collaborative memories.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pages 7567--7576, 2021.
+
+\bibitem[Yun et~al.(2024)Yun, Gao, Ananthabhotla, Kumar, Donley, Li, Kim, Ithapu, and Murdock]{swl}
+Heeseung Yun, Ruohan Gao, Ishwarya Ananthabhotla, Anurag Kumar, Jacob Donley, Chao Li, Gunhee Kim, Vamsi~Krishna Ithapu, and Calvin Murdock.
+\newblock Spherical world-locking for audio-visual localization in egocentric videos.
+\newblock In \emph{European Conference on Computer Vision (ECCV)}, 2024.
+
+\bibitem[Zhang et~al.(2022)Zhang, Gupta, and Zisserman]{zhang2022object}
+Chuhan Zhang, Ankush Gupta, and Andrew Zisserman.
+\newblock Is an object-centric video representation beneficial for transfer?
+\newblock In \emph{Proceedings of the Asian Conference on Computer Vision}, pages 1976--1994, 2022.
+
+\bibitem[Zhao et~al.(2022)Zhao, Cui, Song, Qiu, and Liang]{zhao2022decoupled}
+Borui Zhao, Quan Cui, Renjie Song, Yiyu Qiu, and Jiajun Liang.
+\newblock Decoupled knowledge distillation.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on computer vision and pattern recognition}, pages 11953--11962, 2022.
+
+\bibitem[Zhou et~al.(2016)Zhou, Ni, Hong, Yang, and Tian]{zhou2016cascaded}
+Yang Zhou, Bingbing Ni, Richang Hong, Xiaokang Yang, and Qi Tian.
+\newblock Cascaded interactional targeting network for egocentric video analysis.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition}, pages 1904--1913, 2016.
+
+\bibitem[Zolfaghari et~al.(2018)Zolfaghari, Singh, and Brox]{zolfaghari2018eco}
+Mohammadreza Zolfaghari, Kamaljeet Singh, and Thomas Brox.
+\newblock Eco: Efficient convolutional network for online video understanding.
+\newblock In \emph{Proceedings of the European conference on computer vision (ECCV)}, pages 695--712, 2018.
+
+\end{thebibliography}

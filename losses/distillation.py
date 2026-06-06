@@ -111,3 +111,33 @@ def pi_loss(
     l_eff = policy_efficiency_loss(masks, lambdas)
     total = gamma * l_ce + l_eff
     return {"loss": total, "ce": l_ce, "efficiency": l_eff}
+
+
+def ba_regression_loss(
+    pred: torch.Tensor,     # (B, 3, 3, 3): (batch, n_horizons, n_behaviors, 3-D)
+    y_gaze: torch.Tensor,   # (B, 3, 3): (batch, n_horizons, 3-D)
+    y_orient: torch.Tensor, # (B, 3, 3)
+    y_traj: torch.Tensor,   # (B, 3, 3)
+) -> torch.Tensor:
+    """Angular regression loss: mean(1 - cosine_similarity) over all horizons/behaviors."""
+    # Stack ground-truth behaviors: (B, 3, 3, 3) = (B, n_horizons, n_behaviors, 3)
+    gt = torch.stack([y_gaze, y_orient, y_traj], dim=2)
+    pred_n = F.normalize(pred, dim=-1)
+    gt_n   = F.normalize(gt,   dim=-1)
+    return (1.0 - (pred_n * gt_n).sum(-1)).mean()
+
+
+def ba_pi_loss(
+    ba_pred: torch.Tensor,  # (B, 3, 3, 3)
+    y_gaze: torch.Tensor,
+    y_orient: torch.Tensor,
+    y_traj: torch.Tensor,
+    masks: torch.Tensor,    # (B, T, K)
+    lambdas: List[float],
+    gamma: float = 1.0,
+) -> dict:
+    """Stage-2/3 BA policy loss: angular regression + efficiency."""
+    l_reg = ba_regression_loss(ba_pred, y_gaze, y_orient, y_traj)
+    l_eff = policy_efficiency_loss(masks, lambdas)
+    total = gamma * l_reg + l_eff
+    return {"loss": total, "ce": l_reg, "efficiency": l_eff}

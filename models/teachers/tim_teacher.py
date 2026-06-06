@@ -134,7 +134,10 @@ def _dict_to_args(cfg: dict) -> SimpleNamespace:
         model_modality="audio_visual",
         data_modality="audio_visual",
         apply_feature_pooling=False,
-        num_feats=1,
+        # Must match EPICKitchensDataset._MAX_TIM_FEATS — no weights depend on this
+        # value (all weight shapes are num_feats-independent), so the checkpoint
+        # loads correctly regardless of what it was originally trained with.
+        num_feats=50,
         num_gpus=1 if torch.cuda.is_available() else 0,
     )
     cfg_filtered = {k: v for k, v in cfg.items() if k not in ("num_classes",)}
@@ -192,56 +195,67 @@ class TIMTeacher(nn.Module):
             B = next(iter(teacher_inputs.values())).shape[0]
             return {"logits": torch.randn(B, self.num_classes)}
 
-        # Normalise v and a to (B, 1, D) — TIM's feature_encoding is built with
-        # num_feats=1, so it expects exactly one feature vector per modality.
-        # Audio npy files may be (N, T, D) e.g. AuditorySlowFast T=3; we mean-pool.
-        def _to_B1D(t: torch.Tensor) -> torch.Tensor:
-            if t.dim() == 2:          # (B, D)
+        # Normalise to (B, N, D) — N is the feature window size (e.g. 32 clips).
+        # (B, D) inputs from older code paths get an N=1 dim added for compatibility.
+        def _to_BND(t: torch.Tensor) -> torch.Tensor:
+            if t.dim() == 2:   # (B, D) — legacy single-feature path
                 return t.unsqueeze(1)
-            if t.dim() > 3:           # (B, ..., D) — flatten inner dims
-                t = t.reshape(t.shape[0], -1, t.shape[-1])
-            if t.shape[1] != 1:       # (B, T, D) with T>1 — mean-pool to (B, 1, D)
-                t = t.mean(dim=1, keepdim=True)
-            return t                  # already (B, 1, D)
+            if t.dim() == 4:   # (B, 1, 1, D) — stale audio shape
+                return t.reshape(t.shape[0], -1, t.shape[-1])
+            return t           # already (B, N, D)
 
-        v = _to_B1D(v)
-        a = _to_B1D(a)
-
-        B, T_v, D_v = v.shape        # T_v == 1
-        T_a, D_a = a.shape[1], a.shape[-1]  # T_a == 1
         device = next(self._model.parameters()).device
-        v = v.to(device)
-        a = a.to(device)
+        v = _to_BND(v).to(device)   # (B, N, D_v)
+        a = _to_BND(a).to(device)   # (B, N, D_a)
+        B, N_v, D_v = v.shape
+        N_a, D_a    = a.shape[1], a.shape[-1]
 
         # Align feature dims to TIM's expected input dims (pad or truncate)
         vis_dim = self._model.visual_input_dim
         aud_dim = self._model.audio_input_dim
-        if D_v < vis_dim:
-            v = torch.nn.functional.pad(v, (0, vis_dim - D_v))
-        elif D_v > vis_dim:
-            v = v[..., :vis_dim]
-        if D_a < aud_dim:
-            a = torch.nn.functional.pad(a, (0, aud_dim - D_a))
-        elif D_a > aud_dim:
-            a = a[..., :aud_dim]
+        if D_v != vis_dim:
+            v = torch.nn.functional.pad(v, (0, vis_dim - D_v)) if D_v < vis_dim else v[..., :vis_dim]
+        if D_a != aud_dim:
+            a = torch.nn.functional.pad(a, (0, aud_dim - D_a)) if D_a < aud_dim else a[..., :aud_dim]
 
-        # Step 1: build time encodings
-        # AudioVisual encoding layout: [vis_feats | aud_feats | queries]
-        # times shape: (B, 2*num_feats + num_v_queries + num_a_queries, 2)
-        num_feats = self._model.num_feats
-        T_total = 2 * num_feats + T_v + T_a
-        times = torch.zeros(B, T_total, 2, device=device)
-        times[:, :, 1] = 1.0
-        time_encodings = self._model(times, "time_mlp")  # (B, T_total, d_model)
+        # Step 1: build time encodings.
+        # Layout: [N_v vis-context | N_a aud-context | 1 vis-query | 1 aud-query]
+        # T_query=1 always — we classify exactly one action interval per sample.
+        T_query = 1
+        T_total = N_v + N_a + 2 * T_query
+        times   = torch.zeros(B, T_total, 2, device=device)
 
-        # Step 2: encoder forward
-        cls_scores, _ = self._model([v, a], "encoder", time_encodings, T_v, T_a)
+        # Per-clip context time intervals (real timestamps from the feature window)
+        feat_times = teacher_inputs.get("feat_times")   # (B, N, 2) or None
+        if feat_times is not None:
+            ft = feat_times.to(device)                  # (B, N, 2)
+            times[:, :N_v, :]      = ft                 # visual context clips
+            times[:, N_v:N_v+N_a, :] = ft              # audio context clips (same clips)
+        else:
+            times[:, :N_v+N_a, 1] = 1.0                # fallback: full-video interval
+
+        # Action query interval — tells TIM which event to classify
+        t_start = teacher_inputs.get("t_start")
+        t_end   = teacher_inputs.get("t_end")
+        if t_start is not None and t_end is not None:
+            t0 = t_start.to(device).float().view(B, 1)
+            t1 = t_end.to(device).float().view(B, 1)
+            times[:, N_v+N_a,   0] = t0[:, 0]          # vis query start
+            times[:, N_v+N_a,   1] = t1[:, 0]          # vis query end
+            times[:, N_v+N_a+1, 0] = t0[:, 0]          # aud query start
+            times[:, N_v+N_a+1, 1] = t1[:, 0]          # aud query end
+        else:
+            times[:, N_v+N_a:, 1] = 1.0
+
+        time_encodings = self._model(times, "time_mlp")     # (B, T_total, d_model)
+
+        # Step 2: encoder forward.
+        # Pass T_query=1 explicitly so TIM outputs exactly one classification per sample.
+        # v/a shape (B, N, D) provides N context clips; T_query=1 requests one output.
+        cls_scores, _ = self._model([v, a], "encoder", time_encodings, T_query, T_query)
         # cls_scores = (v_verb, v_noun, v_action, a_action)
-        #   v_verb   : (B*T_v, 97)   ← use for distillation (matches student's 97 classes)
-        #   v_noun   : (B*T_v, 300)
-        #   v_action : (B*T_v, 3806) verb×noun combinations
-        #   a_action : (B*T_a, 44)   EPIC-Sounds classes
-        v_verb = cls_scores[0]  # (B*T_v, 97)
-        logits = v_verb.view(B, T_v, -1)[:, 0, :]  # first query → (B, 97)
+        #   v_verb : (B*T_query, 97)  ← verb logits for distillation
+        v_verb = cls_scores[0]                              # (B*1, 97)
+        logits = v_verb.view(B, T_query, -1)[:, 0, :]      # (B, 97)
 
         return {"logits": logits}

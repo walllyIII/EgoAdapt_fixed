@@ -7,6 +7,7 @@ Fixed: optimizer.zero_grad() called before forward (not after),
 """
 
 import torch
+import torch.nn.functional as F
 from typing import Dict
 
 from models.fusion import CrossModalStudentPhi
@@ -67,6 +68,14 @@ def train_step(
         z_teacher=z_teacher,
         weights=weights,
     )
+
+    # Noun head: add CE loss when noun labels are available
+    logits_noun = out_phi.get("logits_noun")
+    if logits_noun is not None and "y_noun" in batch:
+        y_noun = batch["y_noun"].to(device)
+        noun_ce = F.cross_entropy(logits_noun, y_noun)
+        losses["loss"]    = losses["loss"] + noun_ce
+        losses["ce_noun"] = noun_ce
 
     losses["loss"].backward()
     optimizer.step()

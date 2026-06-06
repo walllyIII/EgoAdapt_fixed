@@ -26,6 +26,7 @@ class AttentiveFusionHead(nn.Module):
         self,
         d: int = 256,
         n_classes: int = 97,
+        n_classes_noun: int = 300,
         n_heads: int = 8,
         n_mha: int = 2,
         fc_hidden: int = 512,
@@ -42,6 +43,12 @@ class AttentiveFusionHead(nn.Module):
             nn.ReLU(inplace=True),
             nn.Dropout(dropout),
             nn.Linear(fc_hidden, n_classes),
+        )
+        self.noun_fc = nn.Sequential(
+            nn.Linear(d, fc_hidden),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(fc_hidden, n_classes_noun),
         )
 
     def forward(
@@ -61,9 +68,10 @@ class AttentiveFusionHead(nn.Module):
         for mha, norm in zip(self.mha_layers, self.norms):
             attn_out, _ = mha(x, x, x)
             x = norm(x + attn_out)                 # residual + LN
-        z_phi  = x.mean(dim=1)                     # (B, d)
-        logits = self.fc(z_phi)                    # (B, C)
-        return z_phi, logits
+        z_phi       = x.mean(dim=1)           # (B, d)
+        logits      = self.fc(z_phi)          # (B, n_classes_verb)
+        logits_noun = self.noun_fc(z_phi)     # (B, n_classes_noun)
+        return z_phi, logits, logits_noun
 
 
 class CrossModalStudentPhi(nn.Module):
@@ -80,6 +88,7 @@ class CrossModalStudentPhi(nn.Module):
     def __init__(
         self,
         n_classes: int = 97,
+        n_classes_noun: int = 300,
         d: int = 256,
         audio_channels: int = 1,
         behavior_dim: int = 3,
@@ -91,7 +100,8 @@ class CrossModalStudentPhi(nn.Module):
         self.audio_enc    = AudioEncoder(in_channels=audio_channels, d=d)
         self.behavior_enc = BehaviorEncoder(in_dim=behavior_dim, T=behavior_T, d=d)
         self.fusion       = AttentiveFusionHead(
-            d=d, n_classes=n_classes, n_heads=8, n_mha=2, fc_hidden=512, dropout=dropout
+            d=d, n_classes=n_classes, n_classes_noun=n_classes_noun,
+            n_heads=8, n_mha=2, fc_hidden=512, dropout=dropout,
         )
 
     def forward(
@@ -103,11 +113,12 @@ class CrossModalStudentPhi(nn.Module):
         z_v = self.vision_enc(I)
         z_a = self.audio_enc(A)
         z_b = self.behavior_enc(B)
-        z_phi, logits = self.fusion(z_v, z_a, z_b)
+        z_phi, logits, logits_noun = self.fusion(z_v, z_a, z_b)
         return {
-            "z_phi":  z_phi,
-            "logits": logits,
-            "z_v":    z_v,
-            "z_a":    z_a,
-            "z_b":    z_b,
+            "z_phi":       z_phi,
+            "logits":      logits,       # verb logits
+            "logits_noun": logits_noun,  # noun logits
+            "z_v":         z_v,
+            "z_a":         z_a,
+            "z_b":         z_b,
         }

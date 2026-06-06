@@ -1,6 +1,71 @@
-  3. ASL/BA training and evaluation scripts
+================================================================================
+EgoAdapt — Command Reference / 指令示例
+================================================================================
+3-stage pipeline: Stage 1 (CFD distillation) -> Stage 2 (TeMPLe policy) ->
+Stage 3 (joint finetuning). Tasks: AR (EPIC-Kitchens), ASL (EasyCom),
+BA (AEA). Set dataset roots in configs/*.yaml; null roots fall back to random
+stubs so every command below runs without real data.
 
-  Training:
+
+--------------------------------------------------------------------------------
+0. Smoke test (no data, fastest sanity check)
+--------------------------------------------------------------------------------
+  python run_smoke_test.py                  # CPU, tiny model
+  python run_smoke_test.py --device cuda     # GPU
+  python run_smoke_test.py --d 256 --B 4    # full-size model
+
+
+--------------------------------------------------------------------------------
+1. Data preparation (only needed for real datasets)
+--------------------------------------------------------------------------------
+  # EPIC-KITCHENS frames + annotations (AR)
+  python data/extract_epic_frames.py --root <epic_root>
+  unzip annotations.zip -d <annot_dir>
+
+  # (Optional) TIM teacher features for real distillation — D_v=2048, D_a=2304
+  # See external/TIM/feature_extractors/README.md, then point the config at the
+  # resulting .npy dirs (epic_visual_feat_dir / epic_audio_feat_dir).
+
+  # AEA previews (BA): download MP4 + extract WAV
+  python data/download_aea_rgb.py
+
+  # EasyCom (ASL) is read directly from its Main/ layout (see data/datasets.py).
+
+
+--------------------------------------------------------------------------------
+2. Training
+--------------------------------------------------------------------------------
+  # Debug run — all 3 stages, CPU, ~1-2 min, random stubs
+  python train_all.py --cfg configs/debug.yaml
+
+  # Full run — all 3 stages with default config
+  python train_all.py --cfg configs/default.yaml
+
+  # Config overrides (key=value, applied on top of YAML)
+  python train_all.py --cfg configs/default.yaml train.stage1.epochs=50 model.d=256
+
+  # Resume from a checkpoint
+  python train_all.py --cfg configs/default.yaml ckpt.resume=checkpoints/stage1_e010.pt
+
+  # Skip to a stage with an existing phi checkpoint
+  python train_all.py --cfg configs/default.yaml --start_stage 2 \
+      --ckpt_phi checkpoints/stage1_final.pt
+
+  # Choose which tasks to train in Stage 2 (default: all)
+  python train_all.py --cfg configs/default.yaml --train_tasks ar,asl,ba
+  python train_all.py --cfg configs/default.yaml --train_tasks asl
+
+  Checkpoints written to <ckpt.dir>:
+    stage1_final.pt           phi (student) after distillation
+    stage2_final.pt           pi_ar (AR policy)
+    stage2_pi_ab_final.pt     pi_ab (shared ASL/BA policy)
+    stage3_final.pt           phi after joint finetuning
+    stage3_pi_ar_final.pt     pi_ar after joint finetuning (pair with stage3_final.pt)
+
+
+--------------------------------------------------------------------------------
+2b. Standalone ASL / BA policy training (shared pi_ab)
+--------------------------------------------------------------------------------
   # Both ASL and BA (recommended — pi_ab shares weights)
   python train_asl_ba.py --cfg configs/default.yaml \
       --ckpt_phi checkpoints/stage1_final.pt
@@ -10,11 +75,9 @@
       --ckpt_phi checkpoints/stage1_final.pt \
       --resume   checkpoints/aslba_e010.pt
 
-  # ASL only
+  # ASL only / BA only
   python train_asl_ba.py --cfg configs/default.yaml --tasks asl \
       --ckpt_phi checkpoints/stage1_final.pt
-
-  # BA only
   python train_asl_ba.py --cfg configs/default.yaml --tasks ba \
       --ckpt_phi checkpoints/stage1_final.pt
 
@@ -23,21 +86,71 @@
 
   Output checkpoint: checkpoints/aslba_final.pt (pi_ab weights).
 
-  Evaluation (evaluate.py already supports per-task via --task):
-  # AR
-  python evaluate.py --cfg configs/default.yaml \
+
+--------------------------------------------------------------------------------
+3. Evaluation (accuracy + efficiency)
+--------------------------------------------------------------------------------
+Each task prints its accuracy metric AND the efficiency columns
+GMACs / Params(M) / Energy(J), measured with the policy's learned modality
+utilisation (paper Tables 1-3). Metrics:
+    AR  -> Verb / Noun / Action top-1 (%)
+    ASL -> mAP (%)
+    BA  -> Mean Angular Error (deg) for Gaze/Orient/Traj at 300/500/700 ms
+
+  # All tasks
+  python evaluate.py --cfg configs/evaluate.yaml --task all \
       --ckpt_phi    checkpoints/stage3_final.pt \
-      --ckpt_pi_ar  checkpoints/stage2_final.pt \
-      --task ar
+      --ckpt_pi_ar  checkpoints/stage3_pi_ar_final.pt \
+      --ckpt_pi_ab  checkpoints/stage2_pi_ab_final.pt
+
+  # AR (use the jointly-finetuned phi + pi_ar)
+  python evaluate.py --cfg configs/default.yaml --task ar \
+      --ckpt_phi    checkpoints/stage3_final.pt \
+      --ckpt_pi_ar  checkpoints/stage3_pi_ar_final.pt
 
   # ASL
-  python evaluate.py --cfg configs/default.yaml \
+  python evaluate.py --cfg configs/default.yaml --task asl \
       --ckpt_phi    checkpoints/stage1_final.pt \
-      --ckpt_pi_ab  checkpoints/aslba_final.pt \
-      --task asl
+      --ckpt_pi_ab  checkpoints/stage2_pi_ab_final.pt
 
   # BA
-  python evaluate.py --cfg configs/default.yaml \
+  python evaluate.py --cfg configs/default.yaml --task ba \
       --ckpt_phi    checkpoints/stage1_final.pt \
-      --ckpt_pi_ab  checkpoints/aslba_final.pt \
-      --task ba
+      --ckpt_pi_ab  checkpoints/stage2_pi_ab_final.pt
+
+  # Adjust Gumbel inference temperature (lower = sharper/more discrete selection)
+  python evaluate.py --cfg configs/default.yaml --task asl --tau 0.05
+
+  # Debug eval on stubs (random weights)
+  python evaluate.py --cfg configs/debug.yaml --task all --batch_size 2
+
+
+--------------------------------------------------------------------------------
+4. Efficiency / energy measurement (GMACs, Params, Energy J)
+--------------------------------------------------------------------------------
+Reported automatically by evaluate.py. Controls:
+  --no-efficiency        skip the efficiency report (accuracy only)
+  --fps <hz>             sensor sample rate for sensor-energy duration (default 20)
+
+  python evaluate.py --cfg configs/default.yaml --task asl --no-efficiency
+  python evaluate.py --cfg configs/default.yaml --task ar  --fps 60
+
+  # Standalone use of the energy model in your own script:
+  #   from utils.efficiency import measure_efficiency, print_efficiency, EnergyConfig
+  #   eff = measure_efficiency(phi, pi_ar, "ar", batch, device,
+  #                            utilisation=[u_v, u_a, u_b], fps=20.0)
+  #   print_efficiency(eff, "AR")
+  # Override hardware constants:
+  #   cfg = EnergyConfig(e_mac_j=4.6e-12, bytes_per_mac=12.0,
+  #                      sensor_power_w={"vision":0.010,"audio":0.002,"behavior":0.0005})
+  # Energy model (paper Supp. "Details on Efficiency Metrics"):
+  #   GMACs  = native PyTorch FlopCounterMode FLOPs / 2 / 1e9 (+ analytic LSTM/GRU)
+  #   Energy = compute (MAC*e_mac) + memory (MAC*bytes_per_mac + activations) + sensor
+  #            scaled by the policy's per-modality utilisation.
+
+
+--------------------------------------------------------------------------------
+5. Linting (dev extras)
+--------------------------------------------------------------------------------
+  black .
+  isort .

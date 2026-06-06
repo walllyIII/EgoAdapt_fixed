@@ -88,6 +88,7 @@ class EPICKitchensDataset(Dataset):
         audio_T: int = 128,
         behavior_T: int = 16,
         n_classes: int = 97,
+        n_classes_noun: int = 300,
         visual_feat_dir: Optional[str] = None,
         audio_feat_dir: Optional[str] = None,
         feat_stride: int = 60,
@@ -102,6 +103,7 @@ class EPICKitchensDataset(Dataset):
         self.audio_T         = audio_T
         self.behavior_T      = behavior_T
         self.n_classes       = n_classes
+        self.n_classes_noun  = n_classes_noun
         self.visual_feat_dir = visual_feat_dir
         self.audio_feat_dir  = audio_feat_dir
         self.feat_stride     = feat_stride  # EPIC-KITCHENS is 60fps; 1 feature per second → stride=60
@@ -121,24 +123,44 @@ class EPICKitchensDataset(Dataset):
         import pandas as pd
         df = pd.read_pickle(pkl_path)
 
-        self.samples: List[Tuple[str, str, int, int, int]] = []
+        self.samples: List[Tuple[str, str, int, int, int, int]] = []  # (frames_dir, vid, sf, ef, verb, noun)
+        self._video_max_frame: dict = {}   # video_id → max stop_frame seen
+        n_bad_label = n_bad_frames = 0
         for _, row in df.iterrows():
             pid   = str(row["participant_id"])
             vid   = str(row["video_id"])
             sf    = int(row["start_frame"])
             ef    = int(row["stop_frame"])
             label = int(row["verb_class"])
-            if label >= n_classes or ef <= sf:
+            noun  = int(row["noun_class"])
+            if label >= n_classes or noun >= n_classes_noun or ef <= sf:
+                n_bad_label += 1
                 continue
             frames_dir = os.path.join(root, pid, "rgb_frames", vid)
             if not os.path.isdir(frames_dir):
+                n_bad_frames += 1
                 continue
-            self.samples.append((frames_dir, vid, sf, ef, label))
+            self.samples.append((frames_dir, vid, sf, ef, label, noun))
+            if ef > self._video_max_frame.get(vid, 0):
+                self._video_max_frame[vid] = ef
 
         if not self.samples:
+            # Show a sample of video IDs from PKL vs what exists on disk to help diagnose
+            sample_vids = df["video_id"].unique()[:5].tolist()
+            disk_vids: list = []
+            for pid in sorted(os.listdir(root)):
+                p = os.path.join(root, pid, "rgb_frames")
+                if os.path.isdir(p):
+                    disk_vids += sorted(os.listdir(p))[:3]
+                if len(disk_vids) >= 6:
+                    break
             raise ValueError(
-                "No valid samples found. Extract tar files first:\n"
-                "  python data/extract_epic_frames.py --root <epic_root>"
+                f"No valid samples found (skipped {n_bad_label} bad-label, "
+                f"{n_bad_frames} missing-frames rows).\n"
+                f"  PKL video IDs (sample): {sample_vids}\n"
+                f"  Disk video IDs (sample): {disk_vids[:6]}\n"
+                f"  If these don't overlap, your frames are from a different split "
+                f"than the PKL (e.g. test frames vs validation annotations)."
             )
 
         has_v = visual_feat_dir and os.path.isdir(visual_feat_dir)
@@ -149,51 +171,129 @@ class EPICKitchensDataset(Dataset):
     def __len__(self) -> int:
         return len(self.samples)
 
+    # Number of feature clips loaded per action (centered window around the action frame).
+    # TIM paper uses 50 features per 30-second window; must match TIMTeacher._MAX_TIM_FEATS.
+    _MAX_TIM_FEATS: int = 50
+
     def __getitem__(self, idx: int) -> dict:
-        frames_dir, video_id, start_frame, end_frame, label = self.samples[idx]
+        frames_dir, video_id, start_frame, end_frame, label, noun = self.samples[idx]
         frame_num  = random.randint(start_frame, end_frame)
         frame_path = os.path.join(frames_dir, f"frame_{frame_num:010d}.jpg")
 
-        I = self._load_frame(frame_path)
-        A = torch.zeros(1, self.audio_T)
-        B = torch.zeros(self.behavior_T, 3)
-        y = torch.tensor(label, dtype=torch.long)
+        I      = self._load_frame(frame_path)
+        A      = torch.zeros(1, self.audio_T)
+        B      = torch.zeros(self.behavior_T, 3)
+        y_verb = torch.tensor(label, dtype=torch.long)
+        y_noun = torch.tensor(noun,  dtype=torch.long)
+        y      = y_verb   # kept for backward compatibility
 
-        v_feat, a_feat = self._load_teacher_feats(video_id, frame_num)
+        v_feats, a_feats, feat_times, feat_mask, win_start = self._load_teacher_feats(
+            video_id, start_frame, end_frame
+        )
+        # Action query times normalized relative to the window — matching TIM's:
+        #   times = (t_sec - win_start_sec) / window_size_sec
+        # In feature-index units: window_span = N * S (full padded window extent).
+        N = self._MAX_TIM_FEATS
+        S = self._TIM_INDEX_STRIDE
+        window_span = N * S   # in feature-index units
+        start_feat  = start_frame // self.feat_stride
+        end_feat    = end_frame   // self.feat_stride
+        t_start = torch.tensor(
+            float(np.clip((start_feat - win_start) / window_span, 0.0, 1.0)),
+            dtype=torch.float32,
+        )
+        t_end = torch.tensor(
+            float(np.clip((end_feat - win_start) / window_span, 0.0, 1.0)),
+            dtype=torch.float32,
+        )
         teacher_inputs = {
-            "video_features": v_feat,
-            "audio_features": a_feat,
-            "labels":         y.unsqueeze(0),
+            "video_features": v_feats,
+            "audio_features": a_feats,
+            "feat_times":     feat_times,
+            "feat_mask":      feat_mask,
+            "labels":         y_verb.unsqueeze(0),
+            "t_start":        t_start,
+            "t_end":          t_end,
         }
-        return {"I": I, "A": A, "B": B, "y": y, "teacher_inputs": teacher_inputs}
+        return {"I": I, "A": A, "B": B,
+                "y": y, "y_verb": y_verb, "y_noun": y_noun,
+                "teacher_inputs": teacher_inputs}
 
-    def _load_teacher_feats(self, video_id: str, frame_num: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Load pre-extracted TIM features for a given video and frame position."""
-        feat_idx = max(0, frame_num // self.feat_stride)
+    # TIM subsamples every 2nd feature within its window (feat_stride=2 in TIM code),
+    # giving 50 features over 20 seconds at 0.4s spacing. We match this by stepping
+    # by 2 in feature-index space when building the window.
+    _TIM_INDEX_STRIDE: int = 2
 
-        # Visual (OmniVore+VideoMAE merged, D=2048)
-        v_feat = torch.zeros(1, 2048)
-        if self.visual_feat_dir:
-            if video_id not in self._feat_cache_v:
-                npy = os.path.join(self.visual_feat_dir, video_id + ".npy")
-                self._feat_cache_v[video_id] = np.load(npy) if os.path.isfile(npy) else None
-            arr = self._feat_cache_v.get(video_id)
-            if arr is not None:
-                idx = min(feat_idx, len(arr) - 1)
-                v_feat = torch.from_numpy(arr[idx : idx + 1].astype(np.float32))
+    def _load_teacher_feats(
+        self, video_id: str, start_frame: int, end_frame: int
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int]:
+        """Load a subsampled window of TIM features centered on the action midpoint.
 
-        # Audio (AuditorySlowFast, D=2304)
-        a_feat = torch.zeros(1, 2304)
-        if self.audio_feat_dir:
-            if video_id not in self._feat_cache_a:
-                npy = os.path.join(self.audio_feat_dir, video_id + ".npy")
-                self._feat_cache_a[video_id] = np.load(npy) if os.path.isfile(npy) else None
-            arr = self._feat_cache_a.get(video_id)
-            if arr is not None:
-                idx = min(feat_idx, len(arr) - 1)
-                a_feat = torch.from_numpy(arr[idx : idx + 1].astype(np.float32))
+        Feature selection mirrors TIM's SlidingWindowDataset:
+          - Window centered on action midpoint
+          - Every _TIM_INDEX_STRIDE-th feature selected → N features over 2×N×feat_gap seconds
+          - Times normalized relative to the window (not the full video), matching
+            TIM's: times = (t - win_start_sec) / window_size_sec  in [0, 1]
 
-        return v_feat, a_feat
+        Returns:
+            v_feats   : (N, 2048)
+            a_feats   : (N, 2304)
+            feat_times: (N, 2)   window-relative [t_start, t_end] ∈ [0, 1]
+            feat_mask : (N,)     bool
+            win_start : int      first feature index used (for query normalization)
+        where N = _MAX_TIM_FEATS.
+        """
+        N      = self._MAX_TIM_FEATS
+        S      = self._TIM_INDEX_STRIDE   # index stride within window
+        half   = (N * S) // 2            # half-window in feature-index units
+        mid_frame = (start_frame + end_frame) // 2
+        feat_idx  = max(0, mid_frame // self.feat_stride)
+
+        def _load_window(cache: dict, vid: str, feat_dir: Optional[str], default_D: int):
+            if feat_dir and vid not in cache:
+                npy = os.path.join(feat_dir, vid + ".npy")
+                cache[vid] = np.load(npy) if os.path.isfile(npy) else None
+
+            arr = cache.get(vid) if feat_dir else None
+            out_feats = torch.zeros(N, default_D)
+            out_times = torch.zeros(N, 2)
+            out_mask  = torch.zeros(N, dtype=torch.bool)
+
+            if arr is None:
+                return out_feats, out_times, out_mask, 0
+
+            arr = arr.astype(np.float32)
+            if arr.ndim == 3:  # (N_total, T, D) → (N_total, D)
+                arr = arr.mean(axis=1)
+
+            N_total   = len(arr)
+            win_start = max(0, feat_idx - half)
+            win_end   = min(N_total, feat_idx + half)
+
+            # Subsample every S-th index (matches TIM's feat_stride=2)
+            indices   = np.arange(win_start, win_end, S)[:N]
+            W         = len(indices)
+
+            # Window-relative time normalization: [0,1] within the window.
+            # window_span = N * S features = the full padded window extent.
+            window_span = N * S
+            t_starts = (indices - win_start) / window_span
+            t_ends   = (indices - win_start + S) / window_span
+
+            out_feats[:W] = torch.from_numpy(arr[indices])
+            out_times[:W] = torch.from_numpy(
+                np.stack([t_starts, t_ends], axis=1).astype(np.float32)
+            )
+            out_mask[:W]  = True
+            return out_feats, out_times, out_mask, int(win_start)
+
+        v_feats, feat_times, feat_mask, win_start = _load_window(
+            self._feat_cache_v, video_id, self.visual_feat_dir, 2048
+        )
+        a_feats, _, _, _ = _load_window(
+            self._feat_cache_a, video_id, self.audio_feat_dir, 2304
+        )
+        return v_feats, a_feats, feat_times, feat_mask, win_start
 
     def _load_frame(self, path: str) -> torch.Tensor:
         if os.path.isfile(path):
@@ -219,12 +319,14 @@ class EPICKitchensStub(Dataset):
         self,
         n_samples: int = 128,
         n_classes: int = 97,
+        n_classes_noun: int = 300,
         img_size: int = 224,
         audio_T: int = 128,
         behavior_T: int = 16,
     ):
-        self.n = n_samples
-        self.C = n_classes
+        self.n      = n_samples
+        self.C      = n_classes
+        self.C_noun = n_classes_noun
         self.img_size   = img_size
         self.audio_T    = audio_T
         self.behavior_T = behavior_T
@@ -233,16 +335,24 @@ class EPICKitchensStub(Dataset):
         return self.n
 
     def __getitem__(self, idx):
-        I = torch.randn(3, self.img_size, self.img_size)
-        A = torch.randn(1, self.audio_T)
-        B = torch.randn(self.behavior_T, 3)
-        y = torch.randint(0, self.C, ()).long()
+        I      = torch.randn(3, self.img_size, self.img_size)
+        A      = torch.randn(1, self.audio_T)
+        B      = torch.randn(self.behavior_T, 3)
+        y_verb = torch.randint(0, self.C,      ()).long()
+        y_noun = torch.randint(0, self.C_noun, ()).long()
+        N = 50  # must match EPICKitchensDataset._MAX_TIM_FEATS
         teacher_inputs = {
-            "video_features": torch.zeros(1, 2048),
-            "audio_features": torch.zeros(1, 2304),
-            "labels":         y.unsqueeze(0),
+            "video_features": torch.zeros(N, 2048),
+            "audio_features": torch.zeros(N, 2304),
+            "feat_times":     torch.zeros(N, 2),
+            "feat_mask":      torch.zeros(N, dtype=torch.bool),
+            "labels":         y_verb.unsqueeze(0),
+            "t_start":        torch.tensor(0.0),
+            "t_end":          torch.tensor(1.0),
         }
-        return {"I": I, "A": A, "B": B, "y": y, "teacher_inputs": teacher_inputs}
+        return {"I": I, "A": A, "B": B,
+                "y": y_verb, "y_verb": y_verb, "y_noun": y_noun,
+                "teacher_inputs": teacher_inputs}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -263,18 +373,24 @@ class SequenceDatasetWrapper(Dataset):
 
     def __getitem__(self, idx):
         frames = [self.base[idx * self.T + t] for t in range(self.T)]
-        I_seq = torch.stack([f["I"] for f in frames])   # (T, 3, H, W)
-        A_seq = torch.stack([f["A"] for f in frames])   # (T, 1, Ta)
-        B_seq = torch.stack([f["B"] for f in frames])   # (T, Tb, 3)
-        y     = frames[-1]["y"]
+        I_seq  = torch.stack([f["I"] for f in frames])   # (T, 3, H, W)
+        A_seq  = torch.stack([f["A"] for f in frames])   # (T, 1, Ta)
+        B_seq  = torch.stack([f["B"] for f in frames])   # (T, Tb, 3)
+        y      = frames[-1]["y"]
+        y_verb = frames[-1].get("y_verb", y)
+        y_noun = frames[-1].get("y_noun", torch.zeros((), dtype=torch.long))
 
-        # Average TIM features across T frames so stage-3 teacher calls work
         v_feat = torch.stack([f["teacher_inputs"]["video_features"] for f in frames]).mean(0)
         a_feat = torch.stack([f["teacher_inputs"]["audio_features"] for f in frames]).mean(0)
+        ti0 = frames[0]["teacher_inputs"]
         teacher_inputs = {
             "video_features": v_feat,
             "audio_features": a_feat,
-            "labels":         y.unsqueeze(0),
+            "feat_times":     ti0["feat_times"],
+            "feat_mask":      ti0["feat_mask"],
+            "labels":         y_verb.unsqueeze(0),
+            "t_start":        ti0["t_start"],
+            "t_end":          frames[-1]["teacher_inputs"]["t_end"],
         }
 
         return {
@@ -282,6 +398,8 @@ class SequenceDatasetWrapper(Dataset):
             "A_seq":          A_seq,
             "B_seq":          B_seq,
             "y":              y,
+            "y_verb":         y_verb,
+            "y_noun":         y_noun,
             "y_asl":          y,
             "y_ba":           y,
             "teacher_inputs": teacher_inputs,
@@ -591,6 +709,14 @@ class AEADataset(Dataset):
     _GAZE_TS_COL   = 0
     _GAZE_VAL_COLS = (1, 2, 7)
 
+    # SLAM CSV column indices: ts, tx, ty, tz, qw, qx, qy, qz
+    _SLAM_TS_COL    = 0
+    _SLAM_POS_COLS  = (1, 2, 3)
+    _SLAM_QUAT_COLS = (4, 5, 6, 7)
+
+    # Future-behavior anticipation horizons (microseconds)
+    _BA_HORIZONS_US = [300_000, 500_000, 700_000]
+
     # Preview MP4 is ~30fps; WAV is 16kHz mono (extracted by download_aea_rgb.py)
     _PREVIEW_FPS     = 30.0
     _PREVIEW_AUDIO_SR = 16000
@@ -623,9 +749,28 @@ class AEADataset(Dataset):
             if self._SEQ_RE.match(d) and
                os.path.isdir(os.path.join(root, d))
         )
-        n = len(all_seqs)
-        split_idx = int(0.85 * n)
-        seqs = all_seqs[:split_idx] if split == "train" else all_seqs[split_idx:]
+
+        # Stratified split by (loc, script) so every class appears in both
+        # train and val.  A sequential alphabetical slice would put all
+        # high-(loc,script) sequences in val → trivially uniform labels → 100%.
+        from collections import defaultdict
+        import random as _rng
+        groups: dict = defaultdict(list)
+        for s in all_seqs:
+            m = self._SEQ_RE.match(s)
+            key = (int(m.group(1)), int(m.group(2)))  # (loc, script)
+            groups[key].append(s)
+
+        train_seqs, val_seqs = [], []
+        for key in sorted(groups):
+            grp = groups[key]
+            _rng.seed(42)
+            _rng.shuffle(grp)
+            n_val = max(1, round(0.15 * len(grp)))
+            val_seqs.extend(grp[:n_val])
+            train_seqs.extend(grp[n_val:])
+
+        seqs = train_seqs if split == "train" else val_seqs
 
         # Pre-load gaze arrays (small CSVs, ~few MB each).
         # _gaze_ts[seq]  : (N,) float64  gaze timestamps in microseconds
@@ -638,6 +783,10 @@ class AEADataset(Dataset):
         self._has_mp4:   Dict[str, bool]       = {}
         self._has_wav:   Dict[str, bool]       = {}
         self._vid_fps:   Dict[str, float]      = {}
+        # SLAM trajectory arrays (loaded when closed_loop_trajectory.csv exists)
+        self._slam_ts:   Dict[str, np.ndarray] = {}  # (N_slam,) timestamps µs
+        self._slam_pos:  Dict[str, np.ndarray] = {}  # (N_slam, 3) world position
+        self._slam_fwd:  Dict[str, np.ndarray] = {}  # (N_slam, 3) forward direction unit vecs
         self.samples: List[Tuple[str, int, int, int]] = []  # (seq, loc, script, gaze_start)
 
         window = behavior_T * T
@@ -683,6 +832,25 @@ class AEADataset(Dataset):
             self._gaze_ts[seq]   = ts
             self._gaze_vals[seq] = gaze_uvec
 
+            # Load SLAM trajectory for orientation + trajectory anticipation targets
+            slam_path = os.path.join(root, seq, "mps", "slam", "closed_loop_trajectory.csv")
+            if os.path.exists(slam_path):
+                try:
+                    slam_raw = np.genfromtxt(
+                        slam_path, delimiter=",", skip_header=1,
+                        usecols=(0, 1, 2, 3, 4, 5, 6, 7),  # ts, tx, ty, tz, qw, qx, qy, qz
+                        dtype=np.float64,
+                    )
+                    if slam_raw.ndim == 2 and len(slam_raw) > 1:
+                        slam_raw = np.nan_to_num(slam_raw, nan=0.0)
+                        self._slam_ts[seq]  = slam_raw[:, 0]
+                        self._slam_pos[seq] = slam_raw[:, 1:4].astype(np.float32)
+                        qw, qx = slam_raw[:, 4], slam_raw[:, 5]
+                        qy, qz = slam_raw[:, 6], slam_raw[:, 7]
+                        self._slam_fwd[seq] = self._quats_to_forward(qw, qx, qy, qz)
+                except Exception:
+                    pass
+
             # Detect preview files
             seq_dir  = os.path.join(root, seq)
             mp4_path = os.path.join(seq_dir, "preview_rgb.mp4")
@@ -710,6 +878,60 @@ class AEADataset(Dataset):
         return len(self.samples)
 
     # ── helpers ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _quats_to_forward(qw, qx, qy, qz) -> np.ndarray:
+        """Rotate device-forward [1,0,0] by each quaternion → world-frame unit vectors (N, 3)."""
+        fx = 1.0 - 2.0 * (qy ** 2 + qz ** 2)
+        fy = 2.0 * (qx * qy + qw * qz)
+        fz = 2.0 * (qx * qz - qw * qy)
+        fwd = np.stack([fx, fy, fz], axis=1).astype(np.float32)
+        norms = np.linalg.norm(fwd, axis=1, keepdims=True)
+        return fwd / np.where(norms < 1e-6, 1.0, norms)
+
+    def _load_future_behaviors(self, seq: str, gaze_start: int) -> torch.Tensor:
+        """
+        Returns (3, 3, 3): (n_horizons, n_behaviors, 3-D unit vector).
+        Horizons: 300ms / 500ms / 700ms from the end of the current window.
+        Behaviors: gaze / head-orientation / motion-trajectory.
+        Falls back to the last observed value when future data is unavailable.
+        """
+        gaze_ts  = self._gaze_ts[seq]
+        gaze_end = min(gaze_start + self.T * self.behavior_T - 1, len(gaze_ts) - 1)
+        t_end_us = gaze_ts[gaze_end]
+
+        rows = []
+        for h_us in self._BA_HORIZONS_US:
+            target_us = t_end_us + h_us
+
+            # — gaze —
+            gi = int(np.searchsorted(gaze_ts, target_us))
+            gi = min(gi, len(gaze_ts) - 1)
+            gaze_vec = self._gaze_vals[seq][gi]  # already unit vector
+
+            # — head orientation from SLAM quaternion —
+            if seq in self._slam_ts:
+                slam_ts = self._slam_ts[seq]
+                si = min(int(np.searchsorted(slam_ts, target_us)), len(slam_ts) - 1)
+                orient_vec = self._slam_fwd[seq][si]
+            else:
+                orient_vec = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+
+            # — trajectory direction: displacement from window-end to horizon —
+            if seq in self._slam_ts:
+                slam_ts  = self._slam_ts[seq]
+                si_now   = min(int(np.searchsorted(slam_ts, t_end_us)),   len(slam_ts) - 1)
+                si_fut   = min(int(np.searchsorted(slam_ts, target_us)),  len(slam_ts) - 1)
+                disp     = self._slam_pos[seq][si_fut] - self._slam_pos[seq][si_now]
+                norm     = float(np.linalg.norm(disp))
+                traj_vec = (disp / norm).astype(np.float32) if norm > 1e-6 \
+                           else np.array([1.0, 0.0, 0.0], dtype=np.float32)
+            else:
+                traj_vec = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+
+            rows.append(np.stack([gaze_vec, orient_vec, traj_vec]))  # (3, 3)
+
+        return torch.from_numpy(np.stack(rows)).float()  # (3, 3, 3)
 
     def _gaze_to_video_frame(self, seq: str, gaze_idx: int) -> int:
         """
@@ -866,14 +1088,24 @@ class AEADataset(Dataset):
 
         A_seq = self._load_audio_from_wav(seq, gaze_start)
 
+        # Future behavior targets for anticipation evaluation (MAE metric)
+        # Shape: (3, 3, 3) = (n_horizons, n_behaviors, 3-D unit vector)
+        future_beh = self._load_future_behaviors(seq, gaze_start)
+        y_ba_gaze   = future_beh[:, 0, :]  # (3, 3)
+        y_ba_orient = future_beh[:, 1, :]
+        y_ba_traj   = future_beh[:, 2, :]
+
         label = torch.tensor(_aea_ba_label(loc, script), dtype=torch.long)
         return {
-            "I_seq": I_seq,
-            "A_seq": A_seq,
-            "B_seq": B_seq,
-            "y":     label,
-            "y_asl": torch.zeros((), dtype=torch.long),
-            "y_ba":  label,
+            "I_seq":      I_seq,
+            "A_seq":      A_seq,
+            "B_seq":      B_seq,
+            "y":          label,
+            "y_asl":      torch.zeros((), dtype=torch.long),
+            "y_ba":       label,
+            "y_ba_gaze":  y_ba_gaze,
+            "y_ba_orient": y_ba_orient,
+            "y_ba_traj":  y_ba_traj,
         }
 
 
@@ -896,13 +1128,20 @@ class AEAStub(Dataset):
         return self.n
 
     def __getitem__(self, idx):
+        def _rand_unit(shape):
+            v = torch.randn(*shape)
+            return torch.nn.functional.normalize(v, dim=-1)
+
         return {
-            "I_seq":  torch.randn(self.T, 3, self.img_size, self.img_size),
-            "A_seq":  torch.randn(self.T, 1, self.audio_T),
-            "B_seq":  torch.randn(self.T, self.behavior_T, 3),
-            "y":      torch.randint(0, self.C, ()).long(),
-            "y_asl":  torch.zeros((), dtype=torch.long),
-            "y_ba":   torch.randint(0, self.C, ()).long(),
+            "I_seq":       torch.randn(self.T, 3, self.img_size, self.img_size),
+            "A_seq":       torch.randn(self.T, 1, self.audio_T),
+            "B_seq":       torch.randn(self.T, self.behavior_T, 3),
+            "y":           torch.randint(0, self.C, ()).long(),
+            "y_asl":       torch.zeros((), dtype=torch.long),
+            "y_ba":        torch.randint(0, self.C, ()).long(),
+            "y_ba_gaze":   _rand_unit((3, 3)),   # (n_horizons, 3)
+            "y_ba_orient": _rand_unit((3, 3)),
+            "y_ba_traj":   _rand_unit((3, 3)),
         }
 
 
@@ -918,23 +1157,27 @@ def build_epic_loader(
     audio_T: int = 128,
     behavior_T: int = 16,
     n_classes: int = 97,
+    n_classes_noun: int = 300,
     n_samples: int = 1024,
     visual_feat_dir: Optional[str] = None,
     audio_feat_dir: Optional[str] = None,
     feat_stride: int = 60,
+    num_workers: int = 2,
     **kwargs,
 ) -> DataLoader:
     """Build a single-frame EPIC-KITCHENS DataLoader; falls back to stub if root is unset."""
     ds: Dataset
     if epic_root and os.path.isdir(epic_root):
         _annot = annot_dir or os.path.dirname(epic_root)
-        _audio_feat = os.path.join(audio_feat_dir, split) if audio_feat_dir and os.path.isdir(os.path.join(audio_feat_dir, split)) else audio_feat_dir
+        _audio_feat  = os.path.join(audio_feat_dir,  split) if audio_feat_dir  and os.path.isdir(os.path.join(audio_feat_dir,  split)) else audio_feat_dir
+        _visual_feat = os.path.join(visual_feat_dir, split) if visual_feat_dir and os.path.isdir(os.path.join(visual_feat_dir, split)) else visual_feat_dir
         try:
             ds = EPICKitchensDataset(
                 root=epic_root, annot_dir=_annot, split=split,
                 img_size=img_size, audio_T=audio_T,
                 behavior_T=behavior_T, n_classes=n_classes,
-                visual_feat_dir=visual_feat_dir,
+                n_classes_noun=n_classes_noun,
+                visual_feat_dir=_visual_feat,
                 audio_feat_dir=_audio_feat,
                 feat_stride=feat_stride,
             )
@@ -942,15 +1185,17 @@ def build_epic_loader(
         except Exception as e:
             print(f"[WARN] EPICKitchensDataset failed ({e}), falling back to stub")
             ds = EPICKitchensStub(
-                n_samples=n_samples, n_classes=n_classes,
+                n_samples=n_samples, n_classes=n_classes, n_classes_noun=n_classes_noun,
                 img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
             )
     else:
         ds = EPICKitchensStub(
-            n_samples=n_samples, n_classes=n_classes,
+            n_samples=n_samples, n_classes=n_classes, n_classes_noun=n_classes_noun,
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
         )
-    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=2, pin_memory=True)
+    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"),
+                      num_workers=num_workers, pin_memory=(num_workers > 0),
+                      persistent_workers=(num_workers > 0))
 
 
 def build_epic_seq_loader(
@@ -963,6 +1208,7 @@ def build_epic_seq_loader(
     audio_T: int = 128,
     behavior_T: int = 16,
     n_classes: int = 97,
+    n_classes_noun: int = 300,
     n_samples: int = 1024,
     visual_feat_dir: Optional[str] = None,
     audio_feat_dir: Optional[str] = None,
@@ -974,13 +1220,15 @@ def build_epic_seq_loader(
     base: Dataset
     if epic_root and os.path.isdir(epic_root):
         _annot = annot_dir or os.path.dirname(epic_root)
-        _audio_feat = os.path.join(audio_feat_dir, split) if audio_feat_dir and os.path.isdir(os.path.join(audio_feat_dir, split)) else audio_feat_dir
+        _audio_feat  = os.path.join(audio_feat_dir,  split) if audio_feat_dir  and os.path.isdir(os.path.join(audio_feat_dir,  split)) else audio_feat_dir
+        _visual_feat = os.path.join(visual_feat_dir, split) if visual_feat_dir and os.path.isdir(os.path.join(visual_feat_dir, split)) else visual_feat_dir
         try:
             base = EPICKitchensDataset(
                 root=epic_root, annot_dir=_annot, split=split,
                 img_size=img_size, audio_T=audio_T,
                 behavior_T=behavior_T, n_classes=n_classes,
-                visual_feat_dir=visual_feat_dir,
+                n_classes_noun=n_classes_noun,
+                visual_feat_dir=_visual_feat,
                 audio_feat_dir=_audio_feat,
                 feat_stride=feat_stride,
             )
@@ -988,12 +1236,12 @@ def build_epic_seq_loader(
         except Exception as e:
             print(f"[WARN] EPICKitchensDataset failed ({e}), falling back to stub")
             base = EPICKitchensStub(
-                n_samples=n_samples * T, n_classes=n_classes,
+                n_samples=n_samples * T, n_classes=n_classes, n_classes_noun=n_classes_noun,
                 img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
             )
     else:
         base = EPICKitchensStub(
-            n_samples=n_samples * T, n_classes=n_classes,
+            n_samples=n_samples * T, n_classes=n_classes, n_classes_noun=n_classes_noun,
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
         )
     ds = SequenceDatasetWrapper(base, T=T)

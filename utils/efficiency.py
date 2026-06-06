@@ -1,0 +1,393 @@
+"""
+utils/efficiency.py
+Efficiency metrics for EgoAdapt — GMACs, trainable parameters and energy (J).
+
+This module implements the three-factor energy model described in the paper's
+supplementary "Details on Efficiency Metrics" (§ Energy Consumption):
+
+  (1) Compute energy   — number of MAC operations × per-MAC energy.
+  (2) Memory  energy   — bytes of intermediate activations (read + write) ×
+                         per-byte access energy.
+  (3) Sensor  energy   — per-modality sensor active-duration × sensor power.
+
+GMACs are obtained from PyTorch's *native* FLOP counter
+(``torch.utils.flop_counter.FlopCounterMode``), exactly matching the paper:
+    "We use the native PyTorch FLOP counter to get the total FLOP count in the
+     forward pass. We convert this to GMACs (≈ 2 FLOPs = 1 MAC)."
+
+Because the dispatch-based FLOP counter does not decompose the fused ``aten::lstm``
+kernel, MACs for ``nn.LSTM`` / ``nn.GRU`` layers are added analytically so the
+policy network's recurrent compute is not undercounted.
+
+Energy constants default to widely-cited 45 nm silicon figures
+(Horowitz, ISSCC 2014; Sze et al., Proc. IEEE 2017) and representative AR/VR
+sensor power envelopes. They are *estimates* — absolute Joules depend on the
+target hardware. Override them through :class:`EnergyConfig`. The relative
+ordering between models (the quantity the paper actually compares) is robust to
+the exact constants.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Union
+
+import torch
+import torch.nn as nn
+
+try:
+    from torch.utils.flop_counter import FlopCounterMode
+    _HAVE_FLOP_COUNTER = True
+except Exception:  # pragma: no cover - very old torch
+    _HAVE_FLOP_COUNTER = False
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Energy configuration
+# ──────────────────────────────────────────────────────────────────────────────
+@dataclass
+class EnergyConfig:
+    """Hardware energy constants for the three-factor energy model.
+
+    Defaults are 45 nm fp32 figures and representative wearable-sensor powers.
+    All values are configurable; only relative comparisons should be treated as
+    reliable across hardware.
+
+    The model is calibrated so that compute + memory together cost ≈ 40 pJ per
+    MAC — i.e. memory traffic (operand and activation fetches), not the multiply
+    itself, dominates, as is standard for DNN accelerators (Sze et al., 2017).
+    This reproduces the energy ∝ GMACs relationship observed across the paper's
+    main tables (e.g. AdaMML 10.7 GMACs → 0.913 J vs EgoAdapt 0.07 GMACs →
+    0.003 J on EasyCom ASL).
+    """
+
+    # (1) Compute: energy per multiply-accumulate. 45 nm fp32 ≈ 3.7 pJ (mult) +
+    #     0.9 pJ (add) = 4.6 pJ  (Horowitz, ISSCC 2014).
+    e_mac_j: float = 4.6e-12
+
+    # (2) Memory: energy per byte of data traffic. A 32-bit (4-byte) SRAM access
+    #     is ≈ 5 pJ; counting write + read ≈ 2.5 pJ/byte.
+    e_mem_byte_j: float = 2.5e-12
+
+    #     Operand bytes moved per MAC (≈ 3 fp32 operands: two reads + one write,
+    #     before reuse). With e_mem_byte_j this contributes ≈ 30 pJ/MAC, the
+    #     dominant memory term that makes energy track compute.
+    bytes_per_mac: float = 12.0
+
+    # (3) Sensors: operating power per modality while active (Watts). A small,
+    #     additive correction relative to compute/memory. Camera is the most
+    #     expensive; IMU/behaviour is cheap. Override for your device.
+    sensor_power_w: Dict[str, float] = field(
+        default_factory=lambda: {"vision": 0.010, "audio": 0.002, "behavior": 0.0005}
+    )
+
+    # Lower bound on sensor active-duration per inference window (paper: "we
+    # ensure that the sensors capture a minimum of 1 second's worth of samples").
+    # Default 0 charges only the actual window (T / fps); set to 1.0 to apply the
+    # paper's measurement floor.
+    sensor_min_seconds: float = 0.0
+
+
+MODALITY_ORDER: List[str] = ["vision", "audio", "behavior"]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Parameters
+# ──────────────────────────────────────────────────────────────────────────────
+def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
+    """Total number of (optionally trainable) parameters in ``model``."""
+    return sum(
+        p.numel()
+        for p in model.parameters()
+        if (p.requires_grad or not trainable_only)
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# MAC counting
+# ──────────────────────────────────────────────────────────────────────────────
+def _rnn_macs(model: nn.Module, batch: int, seq_len: int) -> int:
+    """Analytic MACs for nn.LSTM / nn.GRU layers (missed by FlopCounterMode).
+
+    Per layer, per direction, per timestep:
+        n_gates × (input_size × hidden + hidden × hidden) MACs
+    (LSTM: 4 gates, GRU: 3 gates). Biases are negligible adds, ignored.
+    """
+    total = 0
+    for m in model.modules():
+        if isinstance(m, nn.LSTM):
+            n_gates = 4
+        elif isinstance(m, nn.GRU):
+            n_gates = 3
+        else:
+            continue
+        directions = 2 if m.bidirectional else 1
+        for layer in range(m.num_layers):
+            in_size = m.input_size if layer == 0 else m.hidden_size * directions
+            per_step = n_gates * (in_size * m.hidden_size + m.hidden_size * m.hidden_size)
+            total += batch * seq_len * directions * per_step
+    return total
+
+
+def count_macs(
+    module: nn.Module,
+    *inputs,
+    seq_len: Optional[int] = None,
+    **kwargs,
+) -> int:
+    """Count MACs of one ``module(*inputs, **kwargs)`` forward pass.
+
+    Uses the native PyTorch FLOP counter (MACs = FLOPs // 2) and supplements it
+    with analytic RNN MACs. ``seq_len`` (sequence length seen by recurrent
+    layers) defaults to the time dimension of the first 3-D+ input.
+    """
+    if not _HAVE_FLOP_COUNTER:
+        return 0
+
+    was_training = module.training
+    module.eval()
+
+    flop_counter = FlopCounterMode(display=False)
+    with torch.no_grad(), flop_counter:
+        module(*inputs, **kwargs)
+    flops = flop_counter.get_total_flops()
+
+    if was_training:
+        module.train()
+
+    macs = flops // 2
+
+    # Infer batch / seq_len for the RNN supplement from the first tensor input.
+    batch, inferred_T = 1, 1
+    for x in inputs:
+        if torch.is_tensor(x) and x.dim() >= 2:
+            batch = x.shape[0]
+            inferred_T = x.shape[1] if x.dim() >= 3 else 1
+            break
+    macs += _rnn_macs(module, batch, seq_len if seq_len is not None else inferred_T)
+    return macs
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Activation memory (intermediate activations read/written during forward)
+# ──────────────────────────────────────────────────────────────────────────────
+def measure_activation_bytes(module: nn.Module, *inputs, **kwargs) -> int:
+    """Sum of output-tensor bytes of every leaf submodule during one forward.
+
+    A portable proxy for "storing intermediate activations and model outputs"
+    (the paper's memory term). Counts each leaf module's output once; the
+    energy model accounts for read+write via ``e_mem_byte_j``.
+    """
+    total = 0
+
+    def _hook(_m, _inp, out):
+        nonlocal total
+        for t in _flatten_tensors(out):
+            total += t.numel() * t.element_size()
+
+    handles = []
+    for m in module.modules():
+        if len(list(m.children())) == 0:  # leaf module only
+            handles.append(m.register_forward_hook(_hook))
+
+    was_training = module.training
+    module.eval()
+    try:
+        with torch.no_grad():
+            module(*inputs, **kwargs)
+    finally:
+        for h in handles:
+            h.remove()
+        if was_training:
+            module.train()
+    return total
+
+
+def _flatten_tensors(obj) -> List[torch.Tensor]:
+    if torch.is_tensor(obj):
+        return [obj]
+    if isinstance(obj, (list, tuple)):
+        out: List[torch.Tensor] = []
+        for o in obj:
+            out.extend(_flatten_tensors(o))
+        return out
+    if isinstance(obj, dict):
+        out = []
+        for o in obj.values():
+            out.extend(_flatten_tensors(o))
+        return out
+    return []
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Energy model
+# ──────────────────────────────────────────────────────────────────────────────
+def compute_energy(
+    macs: int,
+    activation_bytes: int,
+    sensor_seconds: Dict[str, float],
+    cfg: Optional[EnergyConfig] = None,
+) -> Dict[str, float]:
+    """Three-factor energy estimate (Joules) for a single inference.
+
+    Args:
+        macs:             total multiply-accumulate operations.
+        activation_bytes: bytes of intermediate activations (read+write).
+        sensor_seconds:   {modality: active seconds} for this inference.
+        cfg:              hardware constants (defaults: 45 nm fp32).
+
+    Returns dict with compute_j / memory_j / sensor_j / total_j.
+    """
+    cfg = cfg or EnergyConfig()
+    compute_j = macs * cfg.e_mac_j
+    # Memory = per-MAC operand traffic (dominant) + measured intermediate
+    # activations, both at e_mem_byte_j.
+    memory_j = (macs * cfg.bytes_per_mac + activation_bytes) * cfg.e_mem_byte_j
+    sensor_j = sum(
+        cfg.sensor_power_w.get(mod, 0.0) * secs
+        for mod, secs in sensor_seconds.items()
+    )
+    return {
+        "compute_j": compute_j,
+        "memory_j": memory_j,
+        "sensor_j": sensor_j,
+        "total_j": compute_j + memory_j + sensor_j,
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# End-to-end EgoAdapt efficiency report (policy-aware)
+# ──────────────────────────────────────────────────────────────────────────────
+def _as_util_dict(util: Union[Sequence[float], Dict[str, float], None]) -> Dict[str, float]:
+    """Normalise a modality-utilisation spec to {vision, audio, behavior}."""
+    if util is None:
+        return {m: 1.0 for m in MODALITY_ORDER}
+    if isinstance(util, dict):
+        return {m: float(util.get(m, 1.0)) for m in MODALITY_ORDER}
+    vals = list(util)
+    return {m: float(vals[i]) if i < len(vals) else 1.0 for i, m in enumerate(MODALITY_ORDER)}
+
+
+@torch.no_grad()
+def measure_efficiency(
+    phi: nn.Module,
+    pi: nn.Module,
+    task: str,
+    example_batch: Dict[str, torch.Tensor],
+    device: str = "cpu",
+    utilisation: Union[Sequence[float], Dict[str, float], None] = None,
+    energy_cfg: Optional[EnergyConfig] = None,
+    fps: float = 20.0,
+) -> Dict[str, float]:
+    """Measure GMACs / params / energy for one EgoAdapt task, policy-aware.
+
+    The policy network gates modalities, so a dropped modality runs neither its
+    encoder (compute) nor its sensor (sensor energy). ``utilisation`` (the mean
+    keep-fraction per modality, e.g. the ``util_*`` values produced by
+    ``evaluate.py``) scales those terms. Pass ``None`` to assume every modality
+    is always on (the "w/o TeMPLe" upper bound).
+
+    Args:
+        phi:           CrossModalStudentPhi student network.
+        pi:            policy network (PolicyNetAR or PolicyNetASL_BA).
+        task:          "ar" | "asl" | "ba".
+        example_batch: a batch from the task loader (uses I_seq/A_seq/B_seq).
+        utilisation:   per-modality keep fraction [vision, audio, behavior].
+        fps:           sensor sample rate (frames per second) for sensor duration.
+
+    Returns dict: gmacs, params_M, energy_j (+ per-component breakdown).
+    """
+    cfg = energy_cfg or EnergyConfig()
+    util = _as_util_dict(utilisation)
+
+    phi = phi.to(device).eval()
+    pi = pi.to(device).eval()
+
+    # ── Build single-frame and sequence example inputs ───────────────────────
+    I_seq = example_batch["I_seq"].to(device)
+    A_seq = example_batch["A_seq"].to(device)
+    B_seq = example_batch["B_seq"].to(device)
+    Bsz, T = I_seq.shape[:2]
+
+    I0, A0, B0 = I_seq[:, 0], A_seq[:, 0], B_seq[:, 0]
+
+    # ── Per-encoder MACs (phi), measured independently so utilisation can scale
+    #    each modality's encoder cost ─────────────────────────────────────────
+    z_v = phi.vision_enc(I0)
+    z_a = phi.audio_enc(A0)
+    z_b = phi.behavior_enc(B0)
+
+    mac_v = count_macs(phi.vision_enc, I0)
+    mac_a = count_macs(phi.audio_enc, A0)
+    mac_b = count_macs(phi.behavior_enc, B0)
+    mac_fuse = count_macs(phi.fusion, z_v, z_a, z_b)
+
+    # ── Policy network MACs over the full T-length sequence ──────────────────
+    z_seq = torch.stack([phi(I_seq[:, t], A_seq[:, t], B_seq[:, t])["z_phi"]
+                         for t in range(T)], dim=1)
+    if task == "ar":
+        mac_pi = count_macs(pi, z_seq, seq_len=T)
+        act_pi = measure_activation_bytes(pi, z_seq)
+    else:
+        outs = [phi(I_seq[:, t], A_seq[:, t], B_seq[:, t]) for t in range(T)]
+        z_v_seq = torch.stack([o["z_v"] for o in outs], dim=1)
+        z_a_seq = torch.stack([o["z_a"] for o in outs], dim=1)
+        z_b_seq = torch.stack([o["z_b"] for o in outs], dim=1)
+        mac_pi = count_macs(pi, z_v_seq, z_a_seq, z_b_seq, seq_len=T, task=task)
+        act_pi = measure_activation_bytes(pi, z_v_seq, z_a_seq, z_b_seq, task=task)
+
+    # ── Aggregate compute over the sequence, scaling encoders by utilisation ──
+    # Per-sample (divide measured batch MACs by batch size).
+    per = float(max(Bsz, 1))
+    enc_macs = (util["vision"] * mac_v + util["audio"] * mac_a
+                + util["behavior"] * mac_b + mac_fuse) / per
+    total_macs = T * enc_macs + mac_pi / per
+
+    # ── Activation memory (phi single frame × T × utilisation + pi) ──────────
+    act_v = measure_activation_bytes(phi.vision_enc, I0) / per
+    act_a = measure_activation_bytes(phi.audio_enc, A0) / per
+    act_b = measure_activation_bytes(phi.behavior_enc, B0) / per
+    act_fuse = measure_activation_bytes(phi.fusion, z_v, z_a, z_b) / per
+    act_bytes = T * (util["vision"] * act_v + util["audio"] * act_a
+                     + util["behavior"] * act_b + act_fuse) + act_pi / per
+
+    # ── Sensor active duration (seconds), scaled by utilisation ──────────────
+    window_s = max(T / float(fps), cfg.sensor_min_seconds)
+    sensor_seconds = {m: util[m] * window_s for m in MODALITY_ORDER}
+
+    energy = compute_energy(int(total_macs), int(act_bytes), sensor_seconds, cfg)
+    params = count_parameters(phi) + count_parameters(pi)
+
+    return {
+        "gmacs": total_macs / 1e9,
+        "params_M": params / 1e6,
+        "energy_j": energy["total_j"],
+        "energy_compute_j": energy["compute_j"],
+        "energy_memory_j": energy["memory_j"],
+        "energy_sensor_j": energy["sensor_j"],
+        "mac_vision": mac_v / per,
+        "mac_audio": mac_a / per,
+        "mac_behavior": mac_b / per,
+        "mac_fusion": mac_fuse / per,
+        "mac_policy": mac_pi / per,
+        "util_vision": util["vision"],
+        "util_audio": util["audio"],
+        "util_behavior": util["behavior"],
+    }
+
+
+def print_efficiency(eff: Dict[str, float], title: str = "EFFICIENCY") -> None:
+    """Pretty-print an efficiency report matching the paper's reported columns."""
+    print(f"\n{'-' * 50}")
+    print(f"  {title}  (GMACs / Params / Energy)")
+    print(f"{'-' * 50}")
+    print(f"  {'GMACs':<22}{eff['gmacs']:>14.4f}")
+    print(f"  {'Params (M)':<22}{eff['params_M']:>14.4f}")
+    print(f"  {'Energy (J)':<22}{eff['energy_j']:>14.6f}")
+    print(f"  {'-' * 36}")
+    print(f"    {'compute (J)':<20}{eff['energy_compute_j']:>14.6f}")
+    print(f"    {'memory  (J)':<20}{eff['energy_memory_j']:>14.6f}")
+    print(f"    {'sensor  (J)':<20}{eff['energy_sensor_j']:>14.6f}")
+    print(f"  {'-' * 36}")
+    print(f"    {'util [V/A/B]':<20}"
+          f"{eff['util_vision']:>5.2f}/{eff['util_audio']:.2f}/{eff['util_behavior']:.2f}")

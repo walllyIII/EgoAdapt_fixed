@@ -5,6 +5,7 @@
 model:
   d: 64
   n_classes_ar:  10
+  n_classes_noun: 10
   n_classes_asl: 2
   n_classes_ba:  10
   audio_channels: 1

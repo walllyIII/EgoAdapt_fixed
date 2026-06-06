@@ -1,0 +1,74 @@
+# configs/stage2_fast.yaml
+# Fast Stage 2 retrain to recover pi_ab (ASL/BA policy).
+# phi is frozen — only pi_ar and pi_ab are trained.
+# Usage:
+#   python train_all.py --cfg configs/stage2_fast.yaml \
+#     --start_stage 2 --ckpt_phi checkpoints/phi_pretrained_aslba.pt
+
+model:
+  d: 256
+  n_classes_ar:   97
+  n_classes_asl:  2
+  n_classes_ba:   20
+  audio_channels: 1
+  behavior_dim:   3
+  behavior_T:     16
+  dropout:        0.1
+
+loss:
+  alpha:        0.90
+  beta:         0.85
+  T:            1.0
+  gamma_miscls: 10.0
+  lambdas: [1, 0.05, 0.03]      # [Visual, Audio, Behavior] (paper Table 4)
+  eta1:         0.95
+  eta2:         1.2
+
+tau:
+  start:    1.0
+  end:      0.1
+  schedule: cosine
+
+train:
+  device: cuda
+  seed:   42
+
+  stage1:
+    epochs:      100
+    batch_size:  16
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage2:
+    epochs:      20              # paper uses 50; 20 is enough to recover pi_ab
+    batch_size:  8
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage3:
+    epochs:      20
+    batch_size:  8
+    lr_phi:      1.0e-4
+    lr_pi:       2.0e-4
+    weight_decay: 1.0e-2
+
+data:
+  sequence_T:   8
+  img_size:     224
+  audio_T:      128
+  epic_root:           /root/autodl-tmp/Data/EPIC/test_split/EPIC-KITCHENS
+  epic_annot_dir:      /root/autodl-tmp/Data/EPIC/annotations
+  easycom_root:        null
+  aea_root:            null
+  epic_visual_feat_dir: null
+  epic_audio_feat_dir:  null
+  epic_feat_stride: 12
+  num_workers:  2
+
+ckpt:
+  dir:        checkpoints/
+  save_every: 5
+  resume:     null
+
+log:
+  print_every: 10

@@ -8,7 +8,7 @@ from typing import Dict, List
 
 from models.fusion import CrossModalStudentPhi
 from models.policy_pi_avloc_ba import PolicyNetASL_BA
-from losses.distillation import pi_loss
+from losses.distillation import pi_loss, ba_pi_loss
 
 
 def train_step_policy_avloc_ba(
@@ -36,7 +36,6 @@ def train_step_policy_avloc_ba(
     phi.eval()
 
     B, T = batch_seq["I_seq"].shape[:2]
-    label_key = "y_asl" if task == "asl" else "y_ba"
 
     z_v_list, z_a_list, z_b_list = [], [], []
     with torch.no_grad():
@@ -54,12 +53,18 @@ def train_step_policy_avloc_ba(
     z_b = torch.stack(z_b_list, dim=1)
 
     optimizer.zero_grad()
-    pi_out      = pi_ab(z_v, z_a, z_b, tau=tau, task=task)
-    masks       = pi_out["masks"]
-    task_logits = pi_out["task_logits"]
+    pi_out = pi_ab(z_v, z_a, z_b, tau=tau, task=task)
+    masks  = pi_out["masks"]
 
-    y      = batch_seq[label_key].to(device)
-    losses = pi_loss(task_logits, y, masks, lambdas, gamma=gamma_miscls)
+    if task == "ba":
+        y_gaze   = batch_seq["y_ba_gaze"].to(device)    # (B, 3, 3)
+        y_orient = batch_seq["y_ba_orient"].to(device)
+        y_traj   = batch_seq["y_ba_traj"].to(device)
+        losses = ba_pi_loss(pi_out["ba_pred"], y_gaze, y_orient, y_traj,
+                            masks, lambdas, gamma=gamma_miscls)
+    else:  # asl
+        y      = batch_seq["y_asl"].to(device)
+        losses = pi_loss(pi_out["task_logits"], y, masks, lambdas, gamma=gamma_miscls)
 
     losses["loss"].backward()
     optimizer.step()
