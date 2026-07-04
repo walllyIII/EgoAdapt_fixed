@@ -20,7 +20,8 @@ loss:
   beta:         0.85
   T:            1.0
   gamma_miscls: 10.0
-  lambdas: [1, 0.05, 0.03]      # [Visual, Audio, Behavior] (paper Table 4)
+  lambdas: [1, 0.05, 0.03]      # ASL/BA [Visual, Audio, Behavior] (paper Table 4)
+  lambda_frame: 1.0            # AR keyframe-budget weight (tuned, not paper)
   eta1:         0.95
   eta2:         1.2
 

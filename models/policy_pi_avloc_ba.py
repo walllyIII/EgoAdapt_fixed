@@ -132,17 +132,32 @@ class PolicyNetASL_BA(nn.Module):
         fa = self.audio_enc(z_a_seq)    # (B, T, enc_out)
         fb = self.sensor_enc(z_b_seq)   # (B, T, enc_out)
 
-        x = torch.cat([fv, fa, fb], dim=-1)   # (B, T, 3*enc_out)
-        x, _ = self.lstm(x)                    # (B, T, lstm_hidden)
+        # Policy-observation pass: the policy sees every modality, then emits a
+        # per-timestep keep/drop gate for each one.
+        x_obs = torch.cat([fv, fa, fb], dim=-1)   # (B, T, 3*enc_out)
+        x_obs, _ = self.lstm(x_obs)               # (B, T, lstm_hidden)
 
         all_masks = []
         for head in self.policy_heads:
-            logits_k = head(x)                                          # (B, T, 2)
+            logits_k = head(x_obs)                                      # (B, T, 2)
             mask_k   = F.gumbel_softmax(logits_k, tau=tau, hard=hard, dim=-1)
             all_masks.append(mask_k[..., 1:2])                          # (B, T, 1)
         masks = torch.cat(all_masks, dim=-1)                            # (B, T, K)
 
-        z_last = x[:, -1, :]
+        # Gate each modality's features by its mask and re-fuse through the shared
+        # LSTM, so the task head only sees the *kept* modalities. This is what
+        # couples the efficiency loss to task accuracy: dropping a useful modality
+        # now degrades the prediction, creating gradient pressure to keep it.
+        # Without this the masks appear only in the efficiency penalty and the
+        # policy collapses to drop-everything (util -> 0).
+        gated = torch.cat([
+            fv * masks[..., 0:1],
+            fa * masks[..., 1:2],
+            fb * masks[..., 2:3],
+        ], dim=-1)                                # (B, T, 3*enc_out)
+        x_task, _ = self.lstm(gated)              # (B, T, lstm_hidden)
+
+        z_last = x_task[:, -1, :]
         if task == "asl":
             task_logits = self.asl_head(z_last)
             return {"masks": masks, "task_logits": task_logits}

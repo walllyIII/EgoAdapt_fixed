@@ -26,7 +26,23 @@ import re
 import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from typing import Dict, List, Optional, Tuple
+
+
+def _dist_sampler(ds: "Dataset", split: str, distributed: bool):
+    """Return a DistributedSampler when running under torchrun, else None.
+
+    When a sampler is returned the caller must pass shuffle=False to DataLoader
+    (the sampler owns shuffling). Reshuffling per epoch requires the training
+    loop to call sampler.set_epoch(epoch) — see utils.distributed.set_epoch.
+    """
+    if not distributed:
+        return None
+    import torch.distributed as _d
+    if _d.is_available() and _d.is_initialized():
+        return DistributedSampler(ds, shuffle=(split == "train"))
+    return None
 
 try:
     import cv2
@@ -79,6 +95,13 @@ class EPICKitchensDataset(Dataset):
     _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     _STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
+    # Raw-audio constants. The paper's AR student consumes audio (modalities =
+    # vision + audio, no behavior), so the student must be fed a real audio
+    # signal — not zeros. WAVs come from data/extract_epic_audio.py (24 kHz mono).
+    _VIDEO_FPS = 60.0     # EPIC frame rate assumed by feat_stride (60fps → 5fps feats @ stride 12)
+    _AUDIO_SR  = 24000    # extract_epic_audio.py output sample rate (mono)
+    _AUDIO_CHUNK = 1200   # ~0.05 s window @ 24 kHz → ~0–2.5 kHz coverage in audio_T bins
+
     def __init__(
         self,
         root: str,
@@ -91,7 +114,9 @@ class EPICKitchensDataset(Dataset):
         n_classes_noun: int = 300,
         visual_feat_dir: Optional[str] = None,
         audio_feat_dir: Optional[str] = None,
-        feat_stride: int = 60,
+        feat_stride: int = 12,
+        audio_root: Optional[str] = None,
+        student_visual_feats: bool = False,
     ):
         if not _HAVE_PD:
             raise ImportError("pandas is required: pip install pandas")
@@ -106,7 +131,14 @@ class EPICKitchensDataset(Dataset):
         self.n_classes_noun  = n_classes_noun
         self.visual_feat_dir = visual_feat_dir
         self.audio_feat_dir  = audio_feat_dir
-        self.feat_stride     = feat_stride  # EPIC-KITCHENS is 60fps; 1 feature per second → stride=60
+        self.audio_root      = audio_root   # raw WAV dir for the STUDENT's audio (≠ audio_feat_dir, which feeds the TEACHER)
+        self.feat_stride     = feat_stride  # EPIC 60fps; TIM feats at 5fps (feat_gap=0.2s) → 1 feature / 12 frames
+        # When True the STUDENT's visual input I is the pre-extracted OmniVore/VideoMAE
+        # feature (same source as the teacher), not a raw RGB frame — the visual
+        # counterpart of the pooled-AuditorySlowFast audio path. Lets distillation
+        # transfer the strong visual teacher instead of capping the student at the
+        # tiny-CNN-on-one-frame ceiling. Requires visual_feat_dir.
+        self.student_visual_feats = student_visual_feats
 
         # Cache for .npy feature arrays (video_id → np.ndarray) to avoid re-loading
         self._feat_cache_v: dict = {}
@@ -123,7 +155,7 @@ class EPICKitchensDataset(Dataset):
         import pandas as pd
         df = pd.read_pickle(pkl_path)
 
-        self.samples: List[Tuple[str, str, int, int, int, int]] = []  # (frames_dir, vid, sf, ef, verb, noun)
+        self.samples: List[Tuple[str, str, str, int, int, int, int]] = []  # (frames_dir, pid, vid, sf, ef, verb, noun)
         self._video_max_frame: dict = {}   # video_id → max stop_frame seen
         n_bad_label = n_bad_frames = 0
         for _, row in df.iterrows():
@@ -140,7 +172,7 @@ class EPICKitchensDataset(Dataset):
             if not os.path.isdir(frames_dir):
                 n_bad_frames += 1
                 continue
-            self.samples.append((frames_dir, vid, sf, ef, label, noun))
+            self.samples.append((frames_dir, pid, vid, sf, ef, label, noun))
             if ef > self._video_max_frame.get(vid, 0):
                 self._video_max_frame[vid] = ef
 
@@ -165,8 +197,41 @@ class EPICKitchensDataset(Dataset):
 
         has_v = visual_feat_dir and os.path.isdir(visual_feat_dir)
         has_a = audio_feat_dir  and os.path.isdir(audio_feat_dir)
-        print(f"[EPIC] visual features: {'YES (' + visual_feat_dir + ')' if has_v else 'NO — zeros'}")
-        print(f"[EPIC] audio  features: {'YES (' + audio_feat_dir  + ')' if has_a else 'NO — zeros'}")
+        if student_visual_feats:
+            if has_v:
+                print("[EPIC] visual (student): pooled/sampled OmniVore .npy features "
+                      "(z_v is ALIVE — distilling the strong visual teacher)")
+            else:
+                print("[EPIC][WARNING] student_visual_feats=True but no visual_feat_dir — "
+                      "the STUDENT's vision token z_v will be ZEROS. Set "
+                      "epic_visual_feat_dir or disable model.visual_feat_dim.")
+        print(f"[EPIC] visual features (teacher): {'YES (' + visual_feat_dir + ')' if has_v else 'NO — zeros'}")
+        print(f"[EPIC] audio  features (teacher): {'YES (' + audio_feat_dir  + ')' if has_a else 'NO — zeros'}")
+
+        # Student audio modality. Paper: AR student uses audio. By default the
+        # student reuses the AuditorySlowFast .npy window (audio_feat_dir) — no raw
+        # WAV needed. audio_root is an optional raw-audio override.
+        has_raw_a = bool(audio_root) and os.path.isdir(audio_root)
+        if has_raw_a:
+            print(f"[EPIC] audio  (student): raw WAV ({audio_root})")
+        elif has_a:
+            print(f"[EPIC] audio  (student): pooled AuditorySlowFast .npy features (z_a is ALIVE)")
+        else:
+            print(f"[EPIC] audio  (student): NONE — z_a is a DEAD token (zeros)")
+            print(
+                "[EPIC][WARNING] No audio source for the STUDENT — z_a is fed zeros. "
+                "The paper's AR student uses audio. Set epic_audio_feat_dir (.npy you "
+                "already have) so the student's audio token carries real signal."
+            )
+        if not (has_v and has_a):
+            print(
+                "[EPIC][WARNING] Missing TIM feature dir(s) — the teacher will be fed "
+                "ZERO features, so knowledge distillation (KD) trains against an "
+                "uninformative target. Set epic_visual_feat_dir / epic_audio_feat_dir "
+                f"to real extracted features.\n"
+                f"          visual_feat_dir={visual_feat_dir!r} (exists={bool(has_v)})\n"
+                f"          audio_feat_dir ={audio_feat_dir!r} (exists={bool(has_a)})"
+            )
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -175,21 +240,54 @@ class EPICKitchensDataset(Dataset):
     # TIM paper uses 50 features per 30-second window; must match TIMTeacher._MAX_TIM_FEATS.
     _MAX_TIM_FEATS: int = 50
 
-    def __getitem__(self, idx: int) -> dict:
-        frames_dir, video_id, start_frame, end_frame, label, noun = self.samples[idx]
-        frame_num  = random.randint(start_frame, end_frame)
+    def __getitem__(self, idx: int, frame_frac: Optional[float] = None) -> dict:
+        frames_dir, pid, video_id, start_frame, end_frame, label, noun = self.samples[idx]
+        if frame_frac is None:
+            # Stage-1 single-frame use: one random frame from the segment.
+            frame_num = random.randint(start_frame, end_frame)
+        else:
+            # Ordered sequence use (AR keyframe selection): a deterministic,
+            # evenly-spaced position across the segment so the T frames form a
+            # temporally-ordered sequence for the audio-driven policy.
+            frac = min(max(float(frame_frac), 0.0), 1.0)
+            frame_num = int(round(start_frame + frac * (end_frame - start_frame)))
         frame_path = os.path.join(frames_dir, f"frame_{frame_num:010d}.jpg")
 
-        I      = self._load_frame(frame_path)
-        A      = torch.zeros(1, self.audio_T)
-        B      = torch.zeros(self.behavior_T, 3)
+        # Raw RGB frame for the student, unless the student consumes pre-extracted
+        # visual features (set below from the teacher's OmniVore window).
+        I      = None if self.student_visual_feats else self._load_frame(frame_path)
+        B      = torch.zeros(self.behavior_T, 3)              # paper: AR has no behavior modality → z_b absent by design
         y_verb = torch.tensor(label, dtype=torch.long)
         y_noun = torch.tensor(noun,  dtype=torch.long)
         y      = y_verb   # kept for backward compatibility
 
-        v_feats, a_feats, feat_times, feat_mask, win_start = self._load_teacher_feats(
-            video_id, start_frame, end_frame
-        )
+        v_feats, a_feats, feat_times, feat_mask, win_start, a_mask, a_win_start = \
+            self._load_teacher_feats(video_id, start_frame, end_frame)
+
+        # ── Student vision (feature mode): same OmniVore/VideoMAE source as teacher ─
+        if self.student_visual_feats:
+            if frame_frac is not None:
+                # Ordered sequence frame → per-frame .npy visual row (distinct per frame).
+                I = self._student_visual_at_frame(v_feats, feat_mask, win_start, frame_num)
+            else:
+                # Stage-1 single frame → pooled whole-window visual vector.
+                I = self._student_visual_from_feats(v_feats, feat_mask)
+
+        # ── Student audio (paper: AR student uses audio) ─────────────────────────
+        # Reuse the AuditorySlowFast .npy window (a_feats) already loaded for the
+        # teacher to feed the student's own lightweight AudioEncoder — no WAV /
+        # raw audio needed. Use the AUDIO window's own mask/start (a_mask,
+        # a_win_start), not the visual one. If a raw-audio dir is configured
+        # (audio_root) use that instead. Falls back to zeros when no audio source.
+        if self.audio_root:
+            A = self._load_audio_wav(pid, video_id, frame_num)   # (1, audio_T) raw-audio override
+        elif frame_frac is not None:
+            # Ordered sequence frame → per-frame .npy audio row (audio previewing),
+            # so the T frames carry distinct audio for the AR keyframe policy.
+            A = self._student_audio_at_frame(a_feats, a_mask, a_win_start, frame_num)
+        else:
+            # Stage-1 single frame → pooled whole-window audio vector.
+            A = self._student_audio_from_feats(a_feats, a_mask)  # (1, D_a)
         # Action query times normalized relative to the window — matching TIM's:
         #   times = (t_sec - win_start_sec) / window_size_sec
         # In feature-index units: window_span = N * S (full padded window extent).
@@ -236,11 +334,13 @@ class EPICKitchensDataset(Dataset):
             TIM's: times = (t - win_start_sec) / window_size_sec  in [0, 1]
 
         Returns:
-            v_feats   : (N, 2048)
-            a_feats   : (N, 2304)
-            feat_times: (N, 2)   window-relative [t_start, t_end] ∈ [0, 1]
-            feat_mask : (N,)     bool
-            win_start : int      first feature index used (for query normalization)
+            v_feats    : (N, 2048)
+            a_feats    : (N, 2304)
+            feat_times : (N, 2)   window-relative [t_start, t_end] ∈ [0, 1]
+            feat_mask  : (N,)     bool — VISUAL window validity
+            win_start  : int      first VISUAL feature index used
+            a_mask     : (N,)     bool — AUDIO window validity
+            a_win_start: int      first AUDIO feature index used
         where N = _MAX_TIM_FEATS.
         """
         N      = self._MAX_TIM_FEATS
@@ -290,10 +390,13 @@ class EPICKitchensDataset(Dataset):
         v_feats, feat_times, feat_mask, win_start = _load_window(
             self._feat_cache_v, video_id, self.visual_feat_dir, 2048
         )
-        a_feats, _, _, _ = _load_window(
+        # The audio .npy can differ in length from the visual one, so keep the
+        # audio window's OWN mask / start for per-frame audio indexing (the visual
+        # mask/start would mis-index a_feats near the end of short videos).
+        a_feats, _, a_mask, a_win_start = _load_window(
             self._feat_cache_a, video_id, self.audio_feat_dir, 2304
         )
-        return v_feats, a_feats, feat_times, feat_mask, win_start
+        return v_feats, a_feats, feat_times, feat_mask, win_start, a_mask, a_win_start
 
     def _load_frame(self, path: str) -> torch.Tensor:
         if os.path.isfile(path):
@@ -307,6 +410,125 @@ class EPICKitchensDataset(Dataset):
                 arr = (arr - self._MEAN) / self._STD
                 return torch.from_numpy(arr).permute(2, 0, 1)
         return torch.zeros(3, self.img_size, self.img_size)
+
+    def _student_audio_from_feats(
+        self, a_feats: torch.Tensor, feat_mask: torch.Tensor
+    ) -> torch.Tensor:
+        """Student audio input pooled from the AuditorySlowFast feature window.
+
+        a_feats is the (N, D_a) window already loaded for the teacher. We mean-pool
+        the *valid* (masked) clips into a single (1, D_a) vector and hand it to the
+        student's own lightweight AudioEncoder (a Conv1d that is length-agnostic, so
+        D_a=2304 here vs. audio_T=128 for EasyCom/AEA both work). This makes the
+        audio token z_a carry real signal instead of zeros, using only the .npy
+        features you already have — no raw WAV / waveform required.
+
+        Returns all-zeros (the previous dead-token behaviour) only when no audio
+        features are available (audio_feat_dir unset or the .npy missing → a_feats
+        is zeros and feat_mask is all-False).
+        """
+        if bool(feat_mask.any()):
+            vec = a_feats[feat_mask].mean(dim=0)   # (D_a,) over valid clips only
+        else:
+            vec = a_feats.mean(dim=0)              # all-zero fallback
+        return vec.unsqueeze(0)                     # (1, D_a)
+
+    def _student_audio_at_frame(
+        self,
+        a_feats: torch.Tensor,   # (N, D_a) AuditorySlowFast .npy window
+        feat_mask: torch.Tensor, # (N,) bool — valid rows are 0..W-1
+        win_start: int,          # first feature index of the window
+        frame_num: int,          # absolute video frame index of this sample
+    ) -> torch.Tensor:
+        """Per-frame student audio for AUDIO PREVIEWING (AR keyframe policy).
+
+        Instead of pooling the whole window into one vector (which makes every
+        frame in a segment identical), return the single AuditorySlowFast .npy row
+        closest to THIS frame's time position. Different frames → different audio
+        rows, so the audio-driven policy gets a real temporal signal to detect
+        events. Falls back to the pooled vector when no valid features exist.
+
+        Mapping: window row j holds absolute feature index ``win_start + j*S``
+        (S = _TIM_INDEX_STRIDE), and the frame maps to feature index
+        ``frame_num // feat_stride``; pick the nearest valid j.
+        """
+        W = int(feat_mask.sum().item())
+        if W == 0:
+            return a_feats.mean(dim=0, keepdim=True)          # (1, D_a) zeros fallback
+        f_idx = frame_num // self.feat_stride
+        j = int(round((f_idx - win_start) / self._TIM_INDEX_STRIDE))
+        j = min(max(j, 0), W - 1)
+        return a_feats[j:j + 1]                                # (1, D_a)
+
+    def _student_visual_from_feats(
+        self, v_feats: torch.Tensor, feat_mask: torch.Tensor
+    ) -> torch.Tensor:
+        """Student VISUAL input pooled from the OmniVore/VideoMAE feature window.
+
+        Visual counterpart of ``_student_audio_from_feats``: mean-pool the valid
+        (masked) clip features into a single (1, D_v) vector for the student's
+        VisionFeatEncoder. Used for Stage-1 single-frame items (whole-window pool).
+        Returns zeros only when no visual features are available.
+        """
+        if bool(feat_mask.any()):
+            vec = v_feats[feat_mask].mean(dim=0)   # (D_v,) over valid clips only
+        else:
+            vec = v_feats.mean(dim=0)              # all-zero fallback
+        return vec.unsqueeze(0)                     # (1, D_v)
+
+    def _student_visual_at_frame(
+        self,
+        v_feats: torch.Tensor,    # (N, D_v) OmniVore/VideoMAE .npy window
+        feat_mask: torch.Tensor,  # (N,) bool — valid rows are 0..W-1
+        win_start: int,           # first feature index of the VISUAL window
+        frame_num: int,           # absolute video frame index of this sample
+    ) -> torch.Tensor:
+        """Per-frame student VISUAL feature for ordered AR sequences.
+
+        Visual counterpart of ``_student_audio_at_frame``: return the single
+        OmniVore/VideoMAE row closest to THIS frame's time position so the T frames
+        of a sequence carry distinct visual features. Falls back to the pooled
+        vector when no valid features exist.
+        """
+        W = int(feat_mask.sum().item())
+        if W == 0:
+            return v_feats.mean(dim=0, keepdim=True)           # (1, D_v) zeros fallback
+        f_idx = frame_num // self.feat_stride
+        j = int(round((f_idx - win_start) / self._TIM_INDEX_STRIDE))
+        j = min(max(j, 0), W - 1)
+        return v_feats[j:j + 1]                                # (1, D_v)
+
+    def _load_audio_wav(self, pid: str, video_id: str, frame_num: int) -> torch.Tensor:
+        """OPTIONAL raw-audio path: short window around the sampled frame → (1, audio_T).
+
+        Only used when audio_root (a dir of {pid}/{vid}.wav from
+        data/extract_epic_audio.py) is configured. Mirrors the crude log-magnitude
+        FFT featurisation of the EasyCom/AEA loaders. Returns zeros when the WAV is
+        missing.
+        """
+        if not (self.audio_root and _HAVE_SF):
+            return torch.zeros(1, self.audio_T)
+        wav_path = os.path.join(self.audio_root, pid, video_id + ".wav")
+        if not os.path.isfile(wav_path):
+            return torch.zeros(1, self.audio_T)
+
+        t_sec        = frame_num / self._VIDEO_FPS
+        start_sample = max(0, int(t_sec * self._AUDIO_SR) - self._AUDIO_CHUNK // 2)
+        try:
+            data, _ = sf.read(
+                wav_path, start=start_sample, frames=self._AUDIO_CHUNK,
+                dtype="float32", always_2d=True,
+            )
+        except Exception:
+            return torch.zeros(1, self.audio_T)
+
+        mono = data.mean(axis=1)
+        if len(mono) < self._AUDIO_CHUNK:
+            mono = np.pad(mono, (0, self._AUDIO_CHUNK - len(mono)))
+        spec = np.abs(np.fft.rfft(mono))[: self.audio_T]
+        if len(spec) < self.audio_T:
+            spec = np.pad(spec, (0, self.audio_T - len(spec)))
+        return torch.from_numpy(np.log1p(spec).astype(np.float32)).unsqueeze(0)  # (1, audio_T)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -323,6 +545,8 @@ class EPICKitchensStub(Dataset):
         img_size: int = 224,
         audio_T: int = 128,
         behavior_T: int = 16,
+        student_visual_feats: bool = False,
+        visual_feat_dim: int = 2048,
     ):
         self.n      = n_samples
         self.C      = n_classes
@@ -330,12 +554,15 @@ class EPICKitchensStub(Dataset):
         self.img_size   = img_size
         self.audio_T    = audio_T
         self.behavior_T = behavior_T
+        self.student_visual_feats = student_visual_feats
+        self.visual_feat_dim = visual_feat_dim
 
     def __len__(self):
         return self.n
 
     def __getitem__(self, idx):
-        I      = torch.randn(3, self.img_size, self.img_size)
+        I      = (torch.randn(1, self.visual_feat_dim) if self.student_visual_feats
+                  else torch.randn(3, self.img_size, self.img_size))
         A      = torch.randn(1, self.audio_T)
         B      = torch.randn(self.behavior_T, 3)
         y_verb = torch.randint(0, self.C,      ()).long()
@@ -361,7 +588,21 @@ class EPICKitchensStub(Dataset):
 class SequenceDatasetWrapper(Dataset):
     """
     Wraps a single-frame dataset into a sequence dataset for Stage-2/3.
-    Stacks T consecutive frames into I_seq, A_seq, B_seq.
+
+    A sequence is T frames drawn from ONE action segment — the same base item
+    sampled T times — so every frame shares that segment's label and teacher
+    feature window. For the real EPICKitchensDataset the T frames are taken at
+    ordered, evenly-spaced positions across [start_frame, end_frame], yielding a
+    temporally-ordered sequence (required by the audio-driven AR keyframe policy,
+    whose MHA/RCNN/LSTM stack reasons over frame order). Stubs without positional
+    sampling fall back to T random draws (order is irrelevant for random tensors).
+
+    Previously this glued T *consecutive, unrelated* segments into one "sequence"
+    (`base[idx*T + t]`) and kept only the LAST segment's label, while averaging the
+    teacher features across all T. The time-averaged Stage-3 objective then asked
+    phi to match one label from a mixture of T different actions — an unsatisfiable
+    target that distilled phi toward noise and collapsed it during joint finetuning.
+    Stage-1 (single-frame loader) was unaffected, which is why stage1_final >> stage3.
     """
 
     def __init__(self, base_dataset: Dataset, T: int = 8):
@@ -369,28 +610,44 @@ class SequenceDatasetWrapper(Dataset):
         self.T    = T
 
     def __len__(self):
-        return len(self.base) // self.T
+        # One sequence per action segment (each segment is sampled T times below).
+        # NOTE: this is T× more sequences/epoch than the old `len(base)//T`; lower
+        # train.stage2/stage3.epochs proportionally if you want the same wall-clock.
+        return len(self.base)
 
     def __getitem__(self, idx):
-        frames = [self.base[idx * self.T + t] for t in range(self.T)]
+        # T frame draws from the SAME segment → shared label + teacher window.
+        # For the real EPIC dataset we draw them at ordered, evenly-spaced
+        # positions so the sequence is temporally ordered — the audio-driven AR
+        # policy (MHA/RCNN/LSTM) needs a real temporal order to detect events and
+        # select keyframes; T unordered i.i.d. draws would defeat it. Stubs (no
+        # positional sampling) keep the plain random draws — order is irrelevant
+        # for random tensors.
+        if isinstance(self.base, EPICKitchensDataset):
+            fracs  = [t / (self.T - 1) for t in range(self.T)] if self.T > 1 else [0.5]
+            frames = [self.base.__getitem__(idx, frame_frac=f) for f in fracs]
+        else:
+            frames = [self.base[idx] for _ in range(self.T)]
         I_seq  = torch.stack([f["I"] for f in frames])   # (T, 3, H, W)
         A_seq  = torch.stack([f["A"] for f in frames])   # (T, 1, Ta)
         B_seq  = torch.stack([f["B"] for f in frames])   # (T, Tb, 3)
-        y      = frames[-1]["y"]
-        y_verb = frames[-1].get("y_verb", y)
-        y_noun = frames[-1].get("y_noun", torch.zeros((), dtype=torch.long))
 
-        v_feat = torch.stack([f["teacher_inputs"]["video_features"] for f in frames]).mean(0)
-        a_feat = torch.stack([f["teacher_inputs"]["audio_features"] for f in frames]).mean(0)
-        ti0 = frames[0]["teacher_inputs"]
+        # All T frames belong to one segment, so frame 0's label and teacher target
+        # are valid for the whole sequence — no averaging across unrelated actions.
+        f0     = frames[0]
+        y      = f0["y"]
+        y_verb = f0.get("y_verb", y)
+        y_noun = f0.get("y_noun", torch.zeros((), dtype=torch.long))
+
+        ti = f0["teacher_inputs"]
         teacher_inputs = {
-            "video_features": v_feat,
-            "audio_features": a_feat,
-            "feat_times":     ti0["feat_times"],
-            "feat_mask":      ti0["feat_mask"],
+            "video_features": ti["video_features"],
+            "audio_features": ti["audio_features"],
+            "feat_times":     ti["feat_times"],
+            "feat_mask":      ti["feat_mask"],
             "labels":         y_verb.unsqueeze(0),
-            "t_start":        ti0["t_start"],
-            "t_end":          frames[-1]["teacher_inputs"]["t_end"],
+            "t_start":        ti["t_start"],
+            "t_end":          ti["t_end"],
         }
 
         return {
@@ -1161,8 +1418,12 @@ def build_epic_loader(
     n_samples: int = 1024,
     visual_feat_dir: Optional[str] = None,
     audio_feat_dir: Optional[str] = None,
-    feat_stride: int = 60,
+    feat_stride: int = 12,
     num_workers: int = 2,
+    distributed: bool = False,
+    epic_audio_root: Optional[str] = None,
+    student_visual_feats: bool = False,
+    visual_feat_dim: int = 2048,
     **kwargs,
 ) -> DataLoader:
     """Build a single-frame EPIC-KITCHENS DataLoader; falls back to stub if root is unset."""
@@ -1180,6 +1441,8 @@ def build_epic_loader(
                 visual_feat_dir=_visual_feat,
                 audio_feat_dir=_audio_feat,
                 feat_stride=feat_stride,
+                audio_root=epic_audio_root,
+                student_visual_feats=student_visual_feats,
             )
             print(f"[EPIC] {split}: {len(ds)} samples")
         except Exception as e:
@@ -1187,13 +1450,17 @@ def build_epic_loader(
             ds = EPICKitchensStub(
                 n_samples=n_samples, n_classes=n_classes, n_classes_noun=n_classes_noun,
                 img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+                student_visual_feats=student_visual_feats, visual_feat_dim=visual_feat_dim,
             )
     else:
         ds = EPICKitchensStub(
             n_samples=n_samples, n_classes=n_classes, n_classes_noun=n_classes_noun,
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+            student_visual_feats=student_visual_feats, visual_feat_dim=visual_feat_dim,
         )
-    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"),
+    sampler = _dist_sampler(ds, split, distributed)
+    return DataLoader(ds, batch_size=batch_size,
+                      shuffle=(sampler is None and split == "train"), sampler=sampler,
                       num_workers=num_workers, pin_memory=(num_workers > 0),
                       persistent_workers=(num_workers > 0))
 
@@ -1212,8 +1479,12 @@ def build_epic_seq_loader(
     n_samples: int = 1024,
     visual_feat_dir: Optional[str] = None,
     audio_feat_dir: Optional[str] = None,
-    feat_stride: int = 60,
+    feat_stride: int = 12,
     num_workers: int = 2,
+    distributed: bool = False,
+    epic_audio_root: Optional[str] = None,
+    student_visual_feats: bool = False,
+    visual_feat_dim: int = 2048,
     **kwargs,
 ) -> DataLoader:
     """Build a sequence EPIC-KITCHENS DataLoader; falls back to stub if root is unset."""
@@ -1231,6 +1502,8 @@ def build_epic_seq_loader(
                 visual_feat_dir=_visual_feat,
                 audio_feat_dir=_audio_feat,
                 feat_stride=feat_stride,
+                audio_root=epic_audio_root,
+                student_visual_feats=student_visual_feats,
             )
             print(f"[EPIC seq] {split}: {len(base)} segments")
         except Exception as e:
@@ -1238,14 +1511,18 @@ def build_epic_seq_loader(
             base = EPICKitchensStub(
                 n_samples=n_samples * T, n_classes=n_classes, n_classes_noun=n_classes_noun,
                 img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+                student_visual_feats=student_visual_feats, visual_feat_dim=visual_feat_dim,
             )
     else:
         base = EPICKitchensStub(
             n_samples=n_samples * T, n_classes=n_classes, n_classes_noun=n_classes_noun,
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
+            student_visual_feats=student_visual_feats, visual_feat_dim=visual_feat_dim,
         )
     ds = SequenceDatasetWrapper(base, T=T)
-    return DataLoader(ds, batch_size=batch_size, shuffle=(split == "train"),
+    sampler = _dist_sampler(ds, split, distributed)
+    return DataLoader(ds, batch_size=batch_size,
+                      shuffle=(sampler is None and split == "train"), sampler=sampler,
                       num_workers=num_workers, pin_memory=False)
 
 
@@ -1258,6 +1535,7 @@ def build_easycom_loader(
     behavior_T: int = 16,
     n_classes_asl: int = 2,
     split: str = "train",
+    distributed: bool = False,
     **kwargs,
 ) -> DataLoader:
     """Build an EasyCom DataLoader; falls back to stub if root is None or missing."""
@@ -1282,8 +1560,10 @@ def build_easycom_loader(
             n_samples=batch_size * 100, n_classes_asl=n_classes_asl,
             T=T, img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
         )
+    sampler = _dist_sampler(ds, split, distributed)
     return DataLoader(
-        ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=0,
+        ds, batch_size=batch_size,
+        shuffle=(sampler is None and split == "train"), sampler=sampler, num_workers=0,
     )
 
 
@@ -1297,6 +1577,7 @@ def build_aea_loader(
     n_classes_ba: int = 20,
     split: str = "train",
     frames_dir: Optional[str] = None,
+    distributed: bool = False,
     **kwargs,
 ) -> DataLoader:
     """Build an AEA DataLoader; falls back to stub if root is None or missing."""
@@ -1322,6 +1603,8 @@ def build_aea_loader(
             n_samples=batch_size * 100, n_classes_ba=n_classes_ba,
             T=T, img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
         )
+    sampler = _dist_sampler(ds, split, distributed)
     return DataLoader(
-        ds, batch_size=batch_size, shuffle=(split == "train"), num_workers=0,
+        ds, batch_size=batch_size,
+        shuffle=(sampler is None and split == "train"), sampler=sampler, num_workers=0,
     )

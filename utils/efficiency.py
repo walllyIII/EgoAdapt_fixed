@@ -276,16 +276,25 @@ def measure_efficiency(
     example_batch: Dict[str, torch.Tensor],
     device: str = "cpu",
     utilisation: Union[Sequence[float], Dict[str, float], None] = None,
+    frame_util: float = 1.0,
     energy_cfg: Optional[EnergyConfig] = None,
     fps: float = 20.0,
+    recognizer: Optional[nn.Module] = None,
 ) -> Dict[str, float]:
     """Measure GMACs / params / energy for one EgoAdapt task, policy-aware.
 
-    The policy network gates modalities, so a dropped modality runs neither its
-    encoder (compute) nor its sensor (sensor energy). ``utilisation`` (the mean
-    keep-fraction per modality, e.g. the ``util_*`` values produced by
-    ``evaluate.py``) scales those terms. Pass ``None`` to assume every modality
-    is always on (the "w/o TeMPLe" upper bound).
+    Two policy regimes:
+      * ASL / BA gate *modalities* — a dropped modality runs neither its encoder
+        (compute) nor its sensor (sensor energy). ``utilisation`` (the mean
+        keep-fraction per modality, e.g. the ``util_*`` values produced by
+        ``evaluate.py``) scales those terms.
+      * AR gates *frames* (TeMPLe keyframe selection) — every modality is on, but
+        only a ``frame_util`` fraction of the T frames are encoded. The encoder
+        compute/memory is therefore scaled by ``frame_util`` (sensors stay on for
+        the full window, since selection happens after capture).
+
+    Pass ``utilisation=None`` (all modalities on) and ``frame_util=1.0`` to get the
+    "w/o TeMPLe" upper bound.
 
     Args:
         phi:           CrossModalStudentPhi student network.
@@ -293,12 +302,15 @@ def measure_efficiency(
         task:          "ar" | "asl" | "ba".
         example_batch: a batch from the task loader (uses I_seq/A_seq/B_seq).
         utilisation:   per-modality keep fraction [vision, audio, behavior].
+        frame_util:    AR keyframe keep-fraction (fraction of frames encoded).
         fps:           sensor sample rate (frames per second) for sensor duration.
 
     Returns dict: gmacs, params_M, energy_j (+ per-component breakdown).
     """
     cfg = energy_cfg or EnergyConfig()
     util = _as_util_dict(utilisation)
+    # AR scales the encoded-frame count; ASL/BA process every frame.
+    eff_frame_util = float(frame_util) if task == "ar" else 1.0
 
     phi = phi.to(device).eval()
     pi = pi.to(device).eval()
@@ -313,21 +325,39 @@ def measure_efficiency(
 
     # ── Per-encoder MACs (phi), measured independently so utilisation can scale
     #    each modality's encoder cost ─────────────────────────────────────────
-    z_v = phi.vision_enc(I0)
+    # Pick the vision encoder φ actually runs for this input: feature-based
+    # (VisionFeatEncoder) for pre-extracted 3-D (B,1,D) inputs, else the raw-pixel
+    # encoder for 4-D (B,3,H,W) frames — mirroring CrossModalStudentPhi.forward.
+    vis_enc = (phi.vision_feat_enc
+               if (I0.dim() == 3 and getattr(phi, "vision_feat_enc", None) is not None)
+               else phi.vision_enc)
+    z_v = vis_enc(I0)
     z_a = phi.audio_enc(A0)
     z_b = phi.behavior_enc(B0)
 
-    mac_v = count_macs(phi.vision_enc, I0)
+    mac_v = count_macs(vis_enc, I0)
     mac_a = count_macs(phi.audio_enc, A0)
     mac_b = count_macs(phi.behavior_enc, B0)
     mac_fuse = count_macs(phi.fusion, z_v, z_a, z_b)
 
     # ── Policy network MACs over the full T-length sequence ──────────────────
-    z_seq = torch.stack([phi(I_seq[:, t], A_seq[:, t], B_seq[:, t])["z_phi"]
-                         for t in range(T)], dim=1)
+    mac_recog = 0
+    act_recog = 0
     if task == "ar":
-        mac_pi = count_macs(pi, z_seq, seq_len=T)
-        act_pi = measure_activation_bytes(pi, z_seq)
+        # AR policy is audio-driven (audio previewing): it consumes the per-frame
+        # audio feature z_a, not the fused z_phi.
+        outs_ar = [phi(I_seq[:, t], A_seq[:, t], B_seq[:, t]) for t in range(T)]
+        z_audio = torch.stack([o["z_a"] for o in outs_ar], dim=1)
+        mac_pi = count_macs(pi, z_audio, seq_len=T)
+        act_pi = measure_activation_bytes(pi, z_audio)
+        # Temporal recognizer: one forward over the T-token joint sequence (it reasons
+        # over all T positions; masked frames stay in the tensor, so its cost does not
+        # scale with frame_util). Included so the AR GMACs/Params reflect the head.
+        if recognizer is not None:
+            z_phi_seq  = torch.stack([o["z_phi"] for o in outs_ar], dim=1)
+            mask_full  = torch.ones(z_phi_seq.shape[0], T, device=device)
+            mac_recog  = count_macs(recognizer, z_phi_seq, mask_full, seq_len=T)
+            act_recog  = measure_activation_bytes(recognizer, z_phi_seq, mask_full)
     else:
         outs = [phi(I_seq[:, t], A_seq[:, t], B_seq[:, t]) for t in range(T)]
         z_v_seq = torch.stack([o["z_v"] for o in outs], dim=1)
@@ -336,27 +366,45 @@ def measure_efficiency(
         mac_pi = count_macs(pi, z_v_seq, z_a_seq, z_b_seq, seq_len=T, task=task)
         act_pi = measure_activation_bytes(pi, z_v_seq, z_a_seq, z_b_seq, task=task)
 
-    # ── Aggregate compute over the sequence, scaling encoders by utilisation ──
-    # Per-sample (divide measured batch MACs by batch size).
-    per = float(max(Bsz, 1))
-    enc_macs = (util["vision"] * mac_v + util["audio"] * mac_a
-                + util["behavior"] * mac_b + mac_fuse) / per
-    total_macs = T * enc_macs + mac_pi / per
+    # ── Per-modality effective frame counts over the sequence ────────────────
+    # AR (audio-driven keyframe selection): audio previews EVERY frame, but the
+    # visual encoder + fusion run only on the selected keyframes, and AR has no
+    # behavior modality. ASL/BA: every frame, each modality scaled by its util.
+    if task == "ar":
+        frames_v, frames_a, frames_b, frames_fuse = (
+            T * eff_frame_util, float(T), 0.0, T * eff_frame_util
+        )
+    else:
+        frames_v, frames_a, frames_b, frames_fuse = (
+            T * util["vision"], T * util["audio"], T * util["behavior"], float(T)
+        )
 
-    # ── Activation memory (phi single frame × T × utilisation + pi) ──────────
-    act_v = measure_activation_bytes(phi.vision_enc, I0) / per
+    # ── Aggregate compute (per-sample: divide measured batch MACs by batch) ──
+    per = float(max(Bsz, 1))
+    total_macs = (frames_v * mac_v + frames_a * mac_a + frames_b * mac_b
+                  + frames_fuse * mac_fuse) / per + mac_pi / per + mac_recog / per
+
+    # ── Activation memory (phi single frame × effective frame count + pi) ────
+    act_v = measure_activation_bytes(vis_enc, I0) / per
     act_a = measure_activation_bytes(phi.audio_enc, A0) / per
     act_b = measure_activation_bytes(phi.behavior_enc, B0) / per
     act_fuse = measure_activation_bytes(phi.fusion, z_v, z_a, z_b) / per
-    act_bytes = T * (util["vision"] * act_v + util["audio"] * act_a
-                     + util["behavior"] * act_b + act_fuse) + act_pi / per
+    act_bytes = (frames_v * act_v + frames_a * act_a + frames_b * act_b
+                 + frames_fuse * act_fuse) + act_pi / per + act_recog / per
 
-    # ── Sensor active duration (seconds), scaled by utilisation ──────────────
+    # ── Sensor active duration (seconds) ─────────────────────────────────────
+    # AR keeps camera + mic on for the whole window (selection is post-capture)
+    # but uses no behavior sensor; ASL/BA scale each sensor by its utilisation.
     window_s = max(T / float(fps), cfg.sensor_min_seconds)
-    sensor_seconds = {m: util[m] * window_s for m in MODALITY_ORDER}
+    if task == "ar":
+        sensor_seconds = {"vision": window_s, "audio": window_s, "behavior": 0.0}
+    else:
+        sensor_seconds = {m: util[m] * window_s for m in MODALITY_ORDER}
 
     energy = compute_energy(int(total_macs), int(act_bytes), sensor_seconds, cfg)
     params = count_parameters(phi) + count_parameters(pi)
+    if recognizer is not None:
+        params += count_parameters(recognizer)
 
     return {
         "gmacs": total_macs / 1e9,
@@ -373,6 +421,7 @@ def measure_efficiency(
         "util_vision": util["vision"],
         "util_audio": util["audio"],
         "util_behavior": util["behavior"],
+        "util_frames": eff_frame_util,
     }
 
 

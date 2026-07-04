@@ -7,7 +7,18 @@ Architecture (paper Supp. B):
   - 3 HandshakingBlocks: each block = MHA(8 heads) + RCNN(Conv1d-64 + BiLSTM-128)
     with learnable scalar ρ_i blending MHA and RCNN outputs
   - Final LSTM (256 hidden)
-  - K parallel FC heads → Gumbel-Softmax binary keep/drop per modality
+  - ONE FC head → Gumbel-Softmax binary keep/drop **per frame** (keyframe selection)
+
+Note on the AR policy semantics (paper §3.2 + Supp. "Activity Recognition"):
+the AR policy is a TeMPLe-style *audio-driven temporal keyframe selector*. It is
+fed per-frame AUDIO features ("audio previewing" — the paper drives AR frame
+selection by audio, "we only need an audio encoder"), runs the MHA+RCNN
+handshaking + LSTM temporal stack to find regions of interest, and decides, for
+each of the T frames, whether to keep (process) the visual frame. This is NOT
+modality gating; modality on/off selection is the job of PolicyNetASL_BA
+(ASL / BA tasks). The efficiency gain for AR is temporal sparsity — only the
+selected (key)frames are visually encoded — penalised by the fraction of frames
+kept (see frame_efficiency_loss; its weight equals the visual cost λ_visual).
 """
 
 import torch
@@ -55,29 +66,29 @@ class HandshakingBlock(nn.Module):
 
 class PolicyNetAR(nn.Module):
     """
-    TeMPLe policy network for Action Recognition.
+    TeMPLe policy network for Action Recognition (audio-driven keyframe selection).
 
     Args:
-        d_feat       : dimension of per-step z_phi features
-        n_modalities : modalities to gate (default 3: vision, audio, behavior)
+        d_feat       : dimension of the per-step AUDIO feature (z_a) fed to the policy
         n_blocks     : number of HandshakingBlocks (paper uses 3)
         d_model      : internal feature dim
         lstm_hidden  : final LSTM hidden size (paper uses 256)
         n_heads      : MHA heads per block (paper uses 8)
+
+    Input is the per-frame audio-feature sequence (audio previewing). The forward
+    pass emits one Gumbel-Softmax keep/drop decision per frame, so the policy
+    selects a sparse subset of keyframes rather than gating modalities.
     """
 
     def __init__(
         self,
         d_feat: int = 256,
-        n_modalities: int = 3,
-        audio_channels: int = 1,   # kept for interface symmetry
         n_blocks: int = 3,
         d_model: int = 256,
         lstm_hidden: int = 256,
         n_heads: int = 8,
     ):
         super().__init__()
-        self.n_modalities = n_modalities
 
         self.input_proj = nn.Linear(d_feat, d_model) if d_feat != d_model else nn.Identity()
 
@@ -87,31 +98,23 @@ class PolicyNetAR(nn.Module):
 
         self.lstm = nn.LSTM(d_model, lstm_hidden, batch_first=True)
 
-        self.policy_heads = nn.ModuleList([
-            nn.Linear(lstm_hidden, 2) for _ in range(n_modalities)
-        ])
+        # Single keep/drop head shared across time → one decision per frame.
+        self.frame_head = nn.Linear(lstm_hidden, 2)
 
     def forward(
         self,
-        z_seq: torch.Tensor,   # (B, T, d_feat)
+        z_audio_seq: torch.Tensor,   # (B, T, d_feat) per-frame AUDIO features (audio previewing)
         tau: float = 1.0,
         hard: bool = False,
     ) -> dict:
-        x = self.input_proj(z_seq)              # (B, T, d_model)
+        x = self.input_proj(z_audio_seq)        # (B, T, d_model)
 
         for block in self.blocks:
             x = block(x)                        # (B, T, d_model)
 
         x, _ = self.lstm(x)                     # (B, T, lstm_hidden)
 
-        all_logits = []
-        all_masks  = []
-        for head in self.policy_heads:
-            logits_k = head(x)                                        # (B, T, 2)
-            mask_k   = F.gumbel_softmax(logits_k, tau=tau, hard=hard, dim=-1)
-            all_masks.append(mask_k[..., 1:2])                        # (B, T, 1)
-            all_logits.append(logits_k.unsqueeze(2))                  # (B, T, 1, 2)
-
-        masks  = torch.cat(all_masks,  dim=-1)   # (B, T, n_modalities)
-        logits = torch.cat(all_logits, dim=2)    # (B, T, n_modalities, 2)
-        return {"masks": masks, "logits_policy": logits}
+        logits_frame = self.frame_head(x)                                   # (B, T, 2)
+        gumbel       = F.gumbel_softmax(logits_frame, tau=tau, hard=hard, dim=-1)
+        frame_mask   = gumbel[..., 1]                                        # (B, T) keep prob/decision
+        return {"frame_mask": frame_mask, "logits_frame": logits_frame}

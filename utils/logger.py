@@ -71,3 +71,13 @@ class TrainLogger:
 
     def __del__(self):
         self.close()
+
+
+class NullLogger:
+    """No-op logger used by non-main DDP ranks so only rank 0 writes the CSV/stdout."""
+
+    def log(self, *args, **kwargs) -> None:
+        pass
+
+    def close(self) -> None:
+        pass

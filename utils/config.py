@@ -96,7 +96,9 @@ def load_config(cfg_path: str, overrides: list = None) -> DotDict:
     Returns:
         DotDict (nested, attribute-accessible config)
     """
-    with open(cfg_path) as f:
+    # Force UTF-8: the YAML configs contain non-ASCII comment glyphs (box-drawing
+    # rules), which break under a non-UTF-8 default locale (e.g. Windows GBK).
+    with open(cfg_path, encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
 
     # Apply overrides

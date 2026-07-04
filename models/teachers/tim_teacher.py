@@ -151,6 +151,10 @@ class TIMTeacher(nn.Module):
         self.num_classes = cfg.get("num_classes", 97) if isinstance(cfg, dict) else 97
         self._model = None
         self._swl_override = None  # hook for smoke-test monkey-patching
+        # Dim of the feature embedding returned under "z" (for feature distillation).
+        # None when no real TIM model is available → caller must disable the
+        # feature-alignment term rather than silently fake it.
+        self.feature_dim = None
 
         if build_model is not None:
             try:
@@ -159,9 +163,44 @@ class TIMTeacher(nn.Module):
                 if ckpt_path is not None:
                     sd = torch.load(ckpt_path, map_location=device)
                     state = sd.get("state_dict", sd)
-                    self._model.load_state_dict(state, strict=False)
-                print(f"[TIMTeacher] Loaded pretrained checkpoint: {ckpt_path}")
+                    incompat = self._model.load_state_dict(state, strict=False)
+                    missing    = list(getattr(incompat, "missing_keys", []) or [])
+                    unexpected = list(getattr(incompat, "unexpected_keys", []) or [])
+                    print(f"[TIMTeacher] Loaded checkpoint {ckpt_path} "
+                          f"(missing={len(missing)}, unexpected={len(unexpected)})")
+                    # If the feature embedder weights failed to load (e.g. a
+                    # visual_input_dim / audio_input_dim mismatch with the checkpoint),
+                    # the teacher is partly randomly initialised and distillation
+                    # silently degrades to KD-on-noise. Surface this loudly.
+                    emb_missing = [k for k in missing
+                                   if "embedder" in k or "feature_encoding" in k]
+                    if emb_missing:
+                        print("[TIMTeacher][WARNING] feature-encoding weights did NOT "
+                              f"load ({len(emb_missing)}, e.g. {emb_missing[:3]}). The "
+                              "teacher is partially random — verify visual_input_dim="
+                              f"{args.visual_input_dim} / audio_input_dim="
+                              f"{args.audio_input_dim} match the checkpoint. KD quality "
+                              "will be severely degraded.")
+                    # The classification head ('cls_head') produces the DISTILLATION
+                    # TARGET logits. If its weights are missing (a num_class mismatch
+                    # with the checkpoint → strict=False silently drops them), the
+                    # teacher emits RANDOM logits while the encoder/features still load
+                    # — so feature-alignment (z) looks healthy but KD trains the student
+                    # onto noise with no other warning, silently capping student
+                    # accuracy. This is the #1 thing to rule out when the distilled
+                    # student plateaus near the class prior. Confirm with evaluate_tim.py.
+                    head_missing = [k for k in missing if "cls_head" in k]
+                    if head_missing:
+                        print("[TIMTeacher][WARNING] classification-head weights did NOT "
+                              f"load ({len(head_missing)}, e.g. {head_missing[:3]}). The "
+                              "teacher's LOGITS ARE RANDOM — KD is distilling the student "
+                              "onto noise. Verify num_class="
+                              f"{getattr(args, 'num_class', '?')} matches the checkpoint, "
+                              "then run evaluate_tim.py (teacher top-1 should be >> chance).")
                 self._model.eval()
+                # Encoder works at width 2*d_model (audio+visual streams concatenated),
+                # which is the dim of the features returned by forward_encoder.
+                self.feature_dim = 2 * int(getattr(self._model, "d_model", 512))
             except Exception as e:
                 print(f"[TIMTeacher] Failed to build TIM model ({e}). Using random-logit fallback.")
                 self._model = None
@@ -252,10 +291,25 @@ class TIMTeacher(nn.Module):
         # Step 2: encoder forward.
         # Pass T_query=1 explicitly so TIM outputs exactly one classification per sample.
         # v/a shape (B, N, D) provides N context clips; T_query=1 requests one output.
-        cls_scores, _ = self._model([v, a], "encoder", time_encodings, T_query, T_query)
+        # forward_encoder returns (cls_scores, encoded_context_features); the second
+        # element is the teacher's representation we distill the student onto.
+        cls_scores, feats = self._model([v, a], "encoder", time_encodings, T_query, T_query)
         # cls_scores = (v_verb, v_noun, v_action, a_action)
         #   v_verb : (B*T_query, 97)  ← verb logits for distillation
         v_verb = cls_scores[0]                              # (B*1, 97)
         logits = v_verb.view(B, T_query, -1)[:, 0, :]      # (B, 97)
 
-        return {"logits": logits}
+        out = {"logits": logits}
+
+        # TIM also predicts noun logits (cls_scores[1]) when the checkpoint includes
+        # the noun head (include_verb_noun=True). Expose them so the student's noun
+        # head can be distilled too — otherwise it trains on hard-label CE only.
+        v_noun = cls_scores[1] if len(cls_scores) > 1 else None
+        if v_noun is not None:
+            out["logits_noun"] = v_noun.view(B, T_query, -1)[:, 0, :]   # (B, n_noun)
+
+        # Pool the per-clip context tokens into a single (B, 2*d_model) embedding —
+        # the teacher feature target for Cross-Modal Feature Distillation.
+        out["z"] = feats.mean(dim=1)                       # (B, 2*d_model)
+
+        return out

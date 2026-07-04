@@ -1,0 +1,32 @@
+# EgoAdapt — Anaconda environment
+# Create:  conda env create -f environment.yml
+# Update:  conda env update -f environment.yml --prune
+# Activate: conda activate egoadapt
+#
+# PyTorch (>=2.7) is installed from the CUDA 12.8 wheel index because the
+# RTX 5090 (Blackwell / sm_120) requires the cu128 build. Everything else
+# falls back to PyPI via --extra-index-url.
+name: egoadapt
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip>=23.3
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      # ── PyTorch (cu128 build for RTX 5090 / sm_120) ──
+      - torch>=2.7.0
+      - torchvision
+      - torchaudio
+      # ── Numerics / data ──
+      - numpy
+      - pandas
+      - h5py
+      - soundfile
+      # ── Config / utilities ──
+      - PyYAML
+      - tqdm
+      # ── Dev / linting ──
+      - black
+      - isort
+      - pytest

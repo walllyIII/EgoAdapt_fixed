@@ -31,7 +31,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from models.fusion import CrossModalStudentPhi
+from models.fusion import CrossModalStudentPhi, TemporalKeyframeHead
 from models.policy_pi_ar import PolicyNetAR
 from models.policy_pi_avloc_ba import PolicyNetASL_BA
 from utils.config import load_config
@@ -69,17 +69,29 @@ def _angular_error_deg(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor
 # ── AR ────────────────────────────────────────────────────────────────────────
 
 @torch.no_grad()
-def evaluate_ar(phi, pi_ar, loader, device, tau=0.1):
+def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False):
     """
     Verb / Noun / Action top-1 accuracy — matches paper Table 1.
     Action is correct when BOTH verb and noun are correct.
+
+    The prediction is produced by the temporal recognizer (``TemporalKeyframeHead``):
+    per-frame joint embeddings z_phi are stacked into a (B, T, d) sequence and the
+    recognizer reasons jointly over the KEPT keyframes (masked self-attention +
+    mask-pool). The AR policy pi_ar picks the keyframes, so selecting the informative
+    frames genuinely changes the prediction (paper: TeMPLe temporal policy).
+
+    no_policy=True bypasses pi_ar and keeps ALL T frames (frame_mask=1) → the
+    recognizer's "w/o TeMPLe" number (fair comparison against the paper's non-policy
+    row). The default path (no_policy=False) routes frames through pi_ar.
     """
     phi.eval()
     pi_ar.eval()
+    recognizer.eval()
 
     verb_ok = noun_ok = action_ok = total = 0
-    utilisation = torch.zeros(pi_ar.n_modalities)
-    logits_noun_seq = []   # guard: stays defined if loader is empty
+    frame_util = 0.0          # mean fraction of frames the policy keeps
+    n_batches  = 0
+    has_noun   = False
 
     for batch in loader:
         B, T   = batch["I_seq"].shape[:2]
@@ -88,52 +100,49 @@ def evaluate_ar(phi, pi_ar, loader, device, tau=0.1):
         if y_noun is not None:
             y_noun = y_noun.to(device)
 
-        z_seq            = []
-        logits_verb_seq  = []
-        logits_noun_seq  = []
-
+        z_audio_seq = []
+        z_phi_seq   = []
         for t in range(T):
             out = phi(
                 batch["I_seq"][:, t].to(device),
                 batch["A_seq"][:, t].to(device),
                 batch["B_seq"][:, t].to(device),
             )
-            z_seq.append(out["z_phi"])
-            logits_verb_seq.append(out["logits"])
-            if "logits_noun" in out:
-                logits_noun_seq.append(out["logits_noun"])
+            z_audio_seq.append(out["z_a"])           # audio feature → audio-driven policy
+            z_phi_seq.append(out["z_phi"])           # joint token → temporal recognizer
 
-        z_tensor = torch.stack(z_seq, dim=1)
-        pi_out   = pi_ar(z_tensor, tau=tau, hard=True)
-        masks    = pi_out["masks"]
+        z_audio_tensor = torch.stack(z_audio_seq, dim=1)   # (B, T, d)
+        z_phi_tensor   = torch.stack(z_phi_seq,   dim=1)   # (B, T, d)
 
-        step_w      = masks.mean(dim=-1, keepdim=True)
-        verb_logits = (torch.stack(logits_verb_seq, dim=1) * step_w).sum(1) \
-                      / (step_w.sum(1) + 1e-6)
+        if no_policy:
+            # "w/o TeMPLe": keep every frame, bypass pi_ar entirely.
+            frame_mask = torch.ones(B, T, device=device)
+        else:
+            pi_out     = pi_ar(z_audio_tensor, tau=tau, hard=True)
+            frame_mask = pi_out["frame_mask"]        # (B, T) keyframe selection
+
+        verb_logits, noun_logits = recognizer(z_phi_tensor, frame_mask=frame_mask)
 
         v_correct = (verb_logits.argmax(-1) == y_verb)
         verb_ok  += v_correct.sum().item()
 
-        if logits_noun_seq and y_noun is not None:
-            noun_logits = (torch.stack(logits_noun_seq, dim=1) * step_w).sum(1) \
-                          / (step_w.sum(1) + 1e-6)
+        if y_noun is not None:
+            has_noun = True
             n_correct = (noun_logits.argmax(-1) == y_noun)
             noun_ok   += n_correct.sum().item()
             action_ok += (v_correct & n_correct).sum().item()
 
-        total        += B
-        utilisation  += masks.mean(dim=[0, 1]).cpu()
+        total      += B
+        frame_util += frame_mask.mean().item()
+        n_batches  += 1
 
-    utilisation /= max(len(loader), 1)
-    has_noun = bool(logits_noun_seq)
+    frame_util /= max(n_batches, 1)
     return {
         "verb_top1":     100 * verb_ok   / max(total, 1),
         "noun_top1":     100 * noun_ok   / max(total, 1) if has_noun else float("nan"),
         "action_top1":   100 * action_ok / max(total, 1) if has_noun else float("nan"),
         "total_samples": total,
-        "util_vision":   utilisation[0].item(),
-        "util_audio":    utilisation[1].item(),
-        "util_behavior": utilisation[2].item(),
+        "util_frames":   frame_util,
     }
 
 
@@ -270,9 +279,7 @@ def print_ar_results(results: dict):
         print(f"  {label:<20}  {s}")
     print(f"  {'─'*32}")
     print(f"  {'total_samples':<20}  {results['total_samples']:>10}")
-    print(f"  {'util_vision':<20}  {results['util_vision']:>10.2f}")
-    print(f"  {'util_audio':<20}  {results['util_audio']:>10.2f}")
-    print(f"  {'util_behavior':<20}  {results['util_behavior']:>10.2f}")
+    print(f"  {'util_frames':<20}  {results['util_frames']:>10.2f}")
 
 
 def print_asl_results(results: dict):
@@ -311,20 +318,33 @@ def print_ba_results(results: dict):
 
 # ── efficiency ──────────────────────────────────────────────────────────────
 
-def report_efficiency(phi, pi, task, loader, results, device, fps):
-    """Measure & print GMACs / Params / Energy for a task using the policy's
-    measured modality utilisation (paper Tables 1–3 efficiency columns)."""
+def report_efficiency(phi, pi, task, loader, results, device, fps, recognizer=None):
+    """Measure & print GMACs / Params / Energy for a task (paper Tables 1–3
+    efficiency columns).
+
+    AR gates *frames* (keyframe selection), so its savings come from the measured
+    frame keep-fraction (``util_frames``) with all modalities on. ASL/BA gate
+    *modalities*, so their savings come from per-modality utilisation. For AR the
+    temporal ``recognizer`` head's compute/params are included when supplied.
+    """
     try:
         sample = next(iter(loader))
     except StopIteration:
         print(f"  [efficiency] loader for '{task}' is empty — skipped")
         return
-    util = [results.get("util_vision", 1.0),
-            results.get("util_audio", 1.0),
-            results.get("util_behavior", 1.0)]
-    eff = measure_efficiency(
-        phi, pi, task, sample, device=device, utilisation=util, fps=float(fps),
-    )
+    if task == "ar":
+        eff = measure_efficiency(
+            phi, pi, task, sample, device=device, utilisation=None,
+            frame_util=results.get("util_frames", 1.0), fps=float(fps),
+            recognizer=recognizer,
+        )
+    else:
+        util = [results.get("util_vision", 1.0),
+                results.get("util_audio", 1.0),
+                results.get("util_behavior", 1.0)]
+        eff = measure_efficiency(
+            phi, pi, task, sample, device=device, utilisation=util, fps=float(fps),
+        )
     print_efficiency(eff, f"{task.upper()} EFFICIENCY")
     results.update({
         "gmacs":    eff["gmacs"],
@@ -345,10 +365,16 @@ def main():
     parser.add_argument("--ckpt_phi",   default=None)
     parser.add_argument("--ckpt_pi_ar", default=None)
     parser.add_argument("--ckpt_pi_ab", default=None)
+    parser.add_argument("--ckpt_recog", default=None,
+                        help="AR temporal recognizer (TemporalKeyframeHead) checkpoint")
     parser.add_argument("--efficiency", dest="efficiency", action="store_true", default=True,
                         help="Report GMACs / Params / Energy per task (default: on)")
     parser.add_argument("--no-efficiency", dest="efficiency", action="store_false",
                         help="Skip efficiency measurement")
+    parser.add_argument("--no_policy", action="store_true", default=False,
+                        help="AR only: bypass the keyframe policy and keep ALL frames, "
+                             "measuring the pure-distillation ceiling of phi (the fair "
+                             "comparison vs. the paper's 'distillation only' number).")
     parser.add_argument("--fps", type=float, default=20.0,
                         help="Sensor sample rate (Hz) used for sensor-energy duration")
     args = parser.parse_args()
@@ -366,8 +392,11 @@ def main():
     print(f"  ckpt_phi   : {args.ckpt_phi   or 'none (random weights)'}")
     print(f"  ckpt_pi_ar : {args.ckpt_pi_ar or 'none (random weights)'}")
     print(f"  ckpt_pi_ab : {args.ckpt_pi_ab or 'none (random weights)'}")
+    print(f"  ckpt_recog : {args.ckpt_recog or 'none (random weights)'}")
     print(f"  task       : {args.task}")
     print(f"  device     : {device}")
+    if args.no_policy:
+        print(f"  mode       : NO-POLICY (pure distillation — AR keeps all frames)")
 
     phi = CrossModalStudentPhi(
         n_classes=int(cfg.model.n_classes_ar),
@@ -376,9 +405,18 @@ def main():
         audio_channels=int(cfg.model.audio_channels),
         behavior_dim=int(cfg.model.behavior_dim),
         behavior_T=int(cfg.model.behavior_T),
+        visual_feat_dim=int(getattr(cfg.model, "visual_feat_dim", 0)) or None,
     ).to(device)
 
-    pi_ar = PolicyNetAR(d_feat=d, n_modalities=3).to(device)
+    pi_ar = PolicyNetAR(d_feat=d).to(device)
+
+    recognizer = TemporalKeyframeHead(
+        d=d,
+        n_classes=int(cfg.model.n_classes_ar),
+        n_classes_noun=n_noun,
+        n_layers=int(getattr(cfg.model, "recog_layers", 2)),
+        dropout=float(getattr(cfg.model, "dropout", 0.1)),
+    ).to(device)
 
     pi_ab = PolicyNetASL_BA(
         d_feat=d,
@@ -391,6 +429,8 @@ def main():
         load_checkpoint(args.ckpt_phi,   phi,   device=device, strict=False)
     if args.ckpt_pi_ar:
         load_checkpoint(args.ckpt_pi_ar, pi_ar, device=device, strict=False)
+    if args.ckpt_recog:
+        load_checkpoint(args.ckpt_recog, recognizer, device=device, strict=False)
     if args.ckpt_pi_ab:
         load_checkpoint(args.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
@@ -410,11 +450,22 @@ def main():
             behavior_T=int(cfg.model.behavior_T),
             n_classes=int(cfg.model.n_classes_ar),
             n_classes_noun=n_noun,
+            # Forward the TIM feature dirs so eval uses REAL teacher/student features
+            # (the student's z_a is pooled/sampled from the SAME audio .npy as the
+            # teacher). Without these, both teacher and student run on zeros.
+            visual_feat_dir=getattr(cfg.data, "epic_visual_feat_dir", None),
+            audio_feat_dir=getattr(cfg.data, "epic_audio_feat_dir", None),
+            feat_stride=int(getattr(cfg.data, "epic_feat_stride", 12)),
+            epic_audio_root=getattr(cfg.data, "epic_audio_root", None),
+            student_visual_feats=int(getattr(cfg.model, "visual_feat_dim", 0)) > 0,
+            visual_feat_dim=int(getattr(cfg.model, "visual_feat_dim", 0)) or 2048,
         )
-        res = evaluate_ar(phi, pi_ar, epic_loader, device, tau=args.tau)
+        res = evaluate_ar(phi, pi_ar, recognizer, epic_loader, device, tau=args.tau,
+                          no_policy=args.no_policy)
         print_ar_results(res)
         if args.efficiency:
-            report_efficiency(phi, pi_ar, "ar", epic_loader, res, device, args.fps)
+            report_efficiency(phi, pi_ar, "ar", epic_loader, res, device, args.fps,
+                              recognizer=recognizer)
 
     if run_asl:
         easycom_loader = build_easycom_loader(

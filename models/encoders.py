@@ -113,6 +113,41 @@ class VisionEncoder(nn.Module):
 
 
 # ─────────────────────────────────────────────
+# Vision Feature Encoder  (pre-extracted OmniVore/VideoMAE features)
+# ─────────────────────────────────────────────
+
+class VisionFeatEncoder(nn.Module):
+    """
+    Encodes a PRE-EXTRACTED visual feature vector (e.g. TIM's OmniVore/VideoMAE
+    clip feature, D_feat=2048) into the student's d-dim modality token.
+
+    This is the visual counterpart of the audio student already reading pooled
+    AuditorySlowFast features: instead of re-encoding raw pixels with a tiny CNN
+    (which cannot match a 70%-level visual teacher), the student consumes the same
+    strong feature the teacher does, so cross-modal distillation can actually
+    transfer the teacher's visual knowledge. A light MLP is sufficient because the
+    input is already a high-level representation.
+
+    Input : (B, 1, D_feat) or (B, D_feat)
+    Output: (B, d)
+    """
+
+    def __init__(self, feat_dim: int = 2048, d: int = 256, dropout: float = 0.1):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(feat_dim, 2 * d),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() == 3:          # (B, 1, D_feat) → (B, D_feat)
+            x = x.squeeze(1)
+        return self.net(x)        # (B, d)
+
+
+# ─────────────────────────────────────────────
 # Audio Encoder  (1-D conv on log-mel or raw)
 # ─────────────────────────────────────────────
 

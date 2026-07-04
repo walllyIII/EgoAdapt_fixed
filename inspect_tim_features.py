@@ -59,7 +59,7 @@ def main():
     vis_dir    = getattr(cfg.data, "epic_visual_feat_dir", None)
     aud_dir    = getattr(cfg.data, "epic_audio_feat_dir",  None)
     annot_dir  = getattr(cfg.data, "epic_annot_dir", None)
-    stride     = int(getattr(cfg.data, "epic_feat_stride", 60))
+    stride     = int(getattr(cfg.data, "epic_feat_stride", 12))
     device     = cfg.train.device
 
     print(f"\n{'═'*60}")

@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 
 # ──────────────────────────────────────────────
@@ -59,17 +59,33 @@ def cfd_loss(
     student_logits: torch.Tensor,
     teacher_logits: torch.Tensor,
     labels: torch.Tensor,
-    z_student: torch.Tensor,
-    z_teacher: torch.Tensor,
+    z_student: Optional[torch.Tensor],
+    z_teacher: Optional[torch.Tensor],
     weights: CFDLossWeights,
 ) -> dict:
     """
     Combined Stage-1 loss:
         L_phi = alpha * L_KD  +  (1 - alpha) * CE  +  beta * L1
+
+    Feature alignment (the L1 term) requires a real teacher feature vector
+    ``z_teacher`` and a student projection ``z_student`` into the same space.
+    When either is None (no teacher embedding available, e.g. TIM not installed)
+    the alignment term is exactly zero and contributes no gradient — NOT a
+    silent self-alignment. A genuine shape mismatch is a wiring bug and raises.
     """
     l_kd  = kd_loss(student_logits, teacher_logits, T=weights.T)
     l_ce  = ce_loss(student_logits, labels)
-    l_ali = feature_alignment_loss(z_student, z_teacher)
+
+    if z_student is None or z_teacher is None:
+        l_ali = torch.zeros((), device=student_logits.device, dtype=student_logits.dtype)
+    elif z_student.shape != z_teacher.shape:
+        raise ValueError(
+            f"Feature-alignment shape mismatch: z_student {tuple(z_student.shape)} "
+            f"vs z_teacher {tuple(z_teacher.shape)}. The student's align_proj must "
+            f"map into the teacher feature dim. Refusing to silently skip alignment."
+        )
+    else:
+        l_ali = feature_alignment_loss(z_student, z_teacher)
 
     total = weights.alpha * l_kd + (1 - weights.alpha) * l_ce + weights.beta * l_ali
     return {"loss": total, "kd": l_kd, "ce": l_ce, "align": l_ali}
@@ -104,11 +120,46 @@ def pi_loss(
     gamma: float = 1.0,
 ) -> dict:
     """
-    Stage-2 policy loss:
+    Stage-2 policy loss (modality gating — ASL / BA):
         L_pi = gamma * CE  +  Σ_k λ_k * frac_kept_k^2
     """
     l_ce  = ce_loss(task_logits, labels)
     l_eff = policy_efficiency_loss(masks, lambdas)
+    total = gamma * l_ce + l_eff
+    return {"loss": total, "ce": l_ce, "efficiency": l_eff}
+
+
+# ──────────────────────────────────────────────
+# Keyframe-selection losses  (AR policy)
+# ──────────────────────────────────────────────
+def frame_efficiency_loss(
+    frame_mask: torch.Tensor,   # (B, T) soft keep-mask over frames
+    lam_frame: float,           # single frame-budget weight
+) -> torch.Tensor:
+    """
+    Penalise the fraction of frames the AR policy keeps (temporal sparsity):
+        L_eff = λ_frame * (mean fraction of frames kept)^2
+
+    Unlike policy_efficiency_loss (per-modality), the AR policy makes one keep/drop
+    decision per frame, so there is a single cost term, not one per modality.
+    """
+    frac_kept = frame_mask.mean()    # scalar in [0, 1]
+    return lam_frame * frac_kept ** 2
+
+
+def pi_ar_loss(
+    task_logits: torch.Tensor,    # (B, C)
+    labels: torch.Tensor,         # (B,)
+    frame_mask: torch.Tensor,     # (B, T) keyframe keep-mask
+    lam_frame: float,
+    gamma: float = 1.0,
+) -> dict:
+    """
+    Stage-2/3 AR policy loss (keyframe selection):
+        L_pi = gamma * CE  +  λ_frame * frac_frames_kept^2
+    """
+    l_ce  = ce_loss(task_logits, labels)
+    l_eff = frame_efficiency_loss(frame_mask, lam_frame)
     total = gamma * l_ce + l_eff
     return {"loss": total, "ce": l_ce, "efficiency": l_eff}
 

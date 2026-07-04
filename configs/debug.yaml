@@ -19,6 +19,7 @@ loss:
   T:            2.0
   gamma_miscls: 1.0
   lambdas: [0.3, 0.3, 0.3]
+  lambda_frame: 0.3
   eta1:         1.0
   eta2:         1.0
 
