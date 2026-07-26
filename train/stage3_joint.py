@@ -11,6 +11,7 @@ from typing import Dict, List
 
 from models.fusion import CrossModalStudentPhi
 from losses.distillation import cfd_loss, kd_loss, pi_loss, pi_ar_loss, ba_pi_loss, CFDLossWeights
+from utils.frame_gating import gated_phi_forward, mask_pool
 
 # One-time warning when Stage-3 feature alignment is disabled (mirrors stage1_cfd).
 _WARNED_NO_ALIGN = False
@@ -41,18 +42,30 @@ def train_step_joint(
     task: str = "ar",
     teacher_z: torch.Tensor = None,              # (B, D_teacher) real teacher features
     teacher_logits_noun: torch.Tensor = None,    # (B, T, n_noun) teacher noun logits
-    recognizer=None,                             # TemporalKeyframeHead (AR only)
+    recognizer=None,                             # TemporalKeyframeHead (AR only); None → paper mode
+    paper_gate: bool = False,
+    drop_ar_behavior: bool = False,              # True → AR fusion uses [z_v, z_a] only
+    frame_gating: str = "compact",               # "compact" → encode ONLY kept frames (matches eval)
 ) -> Dict[str, float]:
     """
     Joint training step.
 
     L_joint = eta1 * L_pi  +  eta2 * L_phi
 
-    For AR, L_pi is the keyframe-gated prediction of the temporal ``recognizer``
-    (jointly finetuned with φ and the policy): the recognizer classifies from the
-    frames the policy keeps, so L_pi's gradient trains the policy to select good
-    frames, the recognizer to read them, and φ to make them recognisable. L_phi
-    keeps φ aligned to the TIM teacher via the per-frame distillation (unchanged).
+    For AR, ``recognizer`` selects the recognition mode (see train_step_policy_ar
+    for the full explanation):
+
+    * given ("fixed" mode) — L_pi is the keyframe-gated prediction of the temporal
+      ``recognizer`` (jointly finetuned with φ and the policy): the recognizer
+      classifies from the frames the policy keeps, so L_pi's gradient trains the
+      policy to select good frames, the recognizer to read them, and φ to make them
+      recognisable.
+    * ``None`` (paper mode) — literal paper design: no separate recognizer: the T
+      per-frame φ logits (already computed below for the CFD loss) are mask-pooled
+      by the policy's frame_mask to get the segment prediction.
+
+    L_phi keeps φ aligned to the TIM teacher via the per-frame distillation
+    (unchanged in both modes).
     """
     model_phi.train()
     model_pi.train()
@@ -72,33 +85,76 @@ def train_step_joint(
     # and back-propagating once corrupts those buffers' version counters
     # ("variable ... modified by an inplace operation ... version N"). One batched
     # forward also runs far faster than a T-step Python loop.
-    I  = batch_seq["I_seq"].reshape(B * T, *batch_seq["I_seq"].shape[2:]).to(device)
-    A  = batch_seq["A_seq"].reshape(B * T, *batch_seq["A_seq"].shape[2:]).to(device)
-    Bx = batch_seq["B_seq"].reshape(B * T, *batch_seq["B_seq"].shape[2:]).to(device)
-    out = model_phi(I, A, Bx)
+    I_seq = batch_seq["I_seq"].to(device)
+    A_seq = batch_seq["A_seq"].to(device)
+    B_seq = batch_seq["B_seq"].to(device)
+    # AR has no behavior modality, so its dead constant z_b is kept out of the fusion
+    # (ASL/BA genuinely use behavior and keep all three tokens).
+    use_beh    = (task != "ar" or not drop_ar_behavior)
+    ar_compact = (task == "ar" and frame_gating == "compact")
+    pi_out = frame_mask = pool_w = None
 
-    logits_tensor = out["logits"].reshape(B, T, -1)  # (B, T, C)
-    logits_noun_tensor = (
-        out["logits_noun"].reshape(B, T, -1) if "logits_noun" in out else None
-    )
-    # detach — these per-modality features are only inputs to pi (not L_phi)
-    z_v_t = out["z_v"].reshape(B, T, -1).detach()
-    z_a_t = out["z_a"].reshape(B, T, -1).detach()
-    z_b_t = out["z_b"].reshape(B, T, -1).detach()
-    # Joint token sequence for the AR recognizer — NOT detached: L_pi finetunes φ
-    # through the recognizer's keyframe-gated prediction (true joint training).
-    z_phi_t = out["z_phi"].reshape(B, T, -1)
+    if ar_compact:
+        # ── Gated AR path: select keyframes FIRST, then encode only those ──────
+        # Audio previews every frame (that is what drives selection and what
+        # utils/efficiency.py bills at full T); the visual encoder and fusion run
+        # only on the kept frames, so Stage 3 finetunes φ on exactly the feature
+        # distribution inference produces. Encoding all T here and down-weighting
+        # afterwards would let dropped frames leak into kept ones via TSM's shift.
+        z_a_all = model_phi.encode_audio(
+            A_seq.reshape(B * T, *A_seq.shape[2:])
+        ).reshape(B, T, -1)
+        # hard=True → straight-through Gumbel, so the discrete selection still passes
+        # gradient to the policy through pool_w. z_a is detached into pi (as before):
+        # the policy is trained by L_pi, not by shaping φ's audio features.
+        pi_out     = model_pi(z_a_all.detach(), tau=tau, hard=True)
+        frame_mask = pi_out["frame_mask"]
+        g = gated_phi_forward(model_phi, I_seq, B_seq, z_a_all, frame_mask,
+                              use_behavior=use_beh, phi_no_grad=False)
+        logits_tensor      = g["logits"]              # (B, K, C)
+        logits_noun_tensor = g["logits_noun"]
+        z_ar_t             = g["z_ar"]
+        pool_w             = g["pool_w"]
+        frame_mask         = g["eff_mask"]
+        z_v_t = z_b_t = None                          # unused on the AR path
+        z_a_t = z_a_all.detach()
+        z_align_seq = g.get("z_align")
+    else:
+        I  = I_seq.reshape(B * T, *I_seq.shape[2:])
+        A  = A_seq.reshape(B * T, *A_seq.shape[2:])
+        Bx = B_seq.reshape(B * T, *B_seq.shape[2:])
+        # n_segment=T tells φ's TSM how the time axis is folded into the batch dim.
+        out = model_phi(I, A, Bx, n_segment=T, use_behavior=use_beh)
 
-    # ── L_phi: average over time steps ──
-    # Use mean teacher logits and mean student logits for simplicity
-    student_logits_mean = logits_tensor.mean(dim=1)       # (B, C)
+        logits_tensor = out["logits"].reshape(B, T, -1)  # (B, T, C)
+        logits_noun_tensor = (
+            out["logits_noun"].reshape(B, T, -1) if "logits_noun" in out else None
+        )
+        # detach — these per-modality features are only inputs to pi (not L_phi)
+        z_v_t = out["z_v"].reshape(B, T, -1).detach()
+        z_a_t = out["z_a"].reshape(B, T, -1).detach()
+        z_b_t = out["z_b"].reshape(B, T, -1).detach()
+        # Live-modality token sequence (z_v ⊕ z_a) for the AR recognizer — NOT detached:
+        # L_pi finetunes φ through the recognizer's keyframe-gated prediction (true joint
+        # training). Drops the dead behavior token that z_phi averaged in.
+        z_ar_t = out["z_ar"].reshape(B, T, -1)
+        z_align_seq = out["z_align"].reshape(B, T, -1) if "z_align" in out else None
+
+    # ── L_phi: pool over the frames the model actually used ──
+    # Gated AR pools over the KEPT frames (weighted by the straight-through mask) so
+    # the distillation target matches the shipped prediction; every other path means
+    # over all T as before.
+    def _pool(x):
+        if x is None:
+            return None
+        return mask_pool(x, pool_w) if ar_compact else x.mean(dim=1)
+
+    student_logits_mean = _pool(logits_tensor)            # (B, C)
     teacher_logits_mean = teacher_logits_seq.mean(dim=1)  # (B, C)
-    # Feature alignment: student projection (phi.align_proj) averaged over time,
-    # aligned to the REAL teacher embedding. No silent self-alignment — if either
-    # side is unavailable the alignment term is zeroed inside cfd_loss.
-    z_align_mean = (
-        out["z_align"].reshape(B, T, -1).mean(dim=1) if "z_align" in out else None
-    )
+    # Feature alignment: student projection (phi.align_proj) pooled over time, aligned
+    # to the REAL teacher embedding. No silent self-alignment — if either side is
+    # unavailable the alignment term is zeroed inside cfd_loss.
+    z_align_mean = _pool(z_align_seq)
     z_teacher_mean = teacher_z.to(device).detach() if teacher_z is not None else None
     if z_teacher_mean is not None and z_align_mean is None:
         _warn_no_alignment("phi has no align_proj (teacher_feat_dim was not set)")
@@ -116,7 +172,7 @@ def train_step_joint(
         y_orient = batch_seq.get("y_ba_orient", torch.zeros(B, 3, 3)).to(device)
         y_traj   = batch_seq.get("y_ba_traj",   torch.zeros(B, 3, 3)).to(device)
         losses_pi  = ba_pi_loss(pi_out["ba_pred"], y_gaze, y_orient, y_traj,
-                                masks, lambdas, gamma=gamma_miscls)
+                                masks, lambdas, gamma=gamma_miscls, paper_gate=paper_gate)
         losses_phi = {"loss": _zero, "kd": _zero, "ce": _zero}
     else:
         y = batch_seq["y"].to(device)
@@ -132,26 +188,32 @@ def train_step_joint(
             pi_out = model_pi(z_v_t, z_a_t, z_b_t, tau=tau, task="asl")
             masks  = pi_out["masks"]
             y_asl  = batch_seq.get("y_asl", y).to(device)
-            losses_pi = pi_loss(pi_out["task_logits"], y_asl, masks, lambdas, gamma=gamma_miscls)
+            losses_pi = pi_loss(pi_out["task_logits"], y_asl, masks, lambdas,
+                                gamma=gamma_miscls, paper_gate=paper_gate)
         else:  # ar — audio-driven keyframe selection
-            if recognizer is None:
-                raise ValueError(
-                    "Stage-3 AR joint step requires a `recognizer` "
-                    "(TemporalKeyframeHead). Pass the recognizer built in train_all."
-                )
-            # AR frame selection is audio-driven (audio previewing): feed the
-            # per-frame audio feature z_a (detached) to the policy.
-            pi_out     = model_pi(z_a_t, tau=tau)
-            frame_mask = pi_out["frame_mask"]                   # (B, T)
-            # Keyframe-gated prediction: the recognizer reasons jointly over the KEPT
-            # frames. Backprop trains policy (frame selection) + recognizer + φ.
-            task_logits, _ = recognizer(z_phi_t, frame_mask=frame_mask)
-            losses_pi = pi_ar_loss(task_logits, y, frame_mask, lam_frame, gamma=gamma_miscls)
+            if not ar_compact:
+                # AR frame selection is audio-driven (audio previewing): feed the
+                # per-frame audio feature z_a (detached) to the policy.
+                pi_out     = model_pi(z_a_t, tau=tau)
+                frame_mask = pi_out["frame_mask"]               # (B, T)
+                pool_w     = frame_mask.unsqueeze(-1)
+            # (ar_compact selected keyframes before encoding — see above.)
+            if recognizer is not None:
+                # Keyframe-gated prediction: the recognizer reasons jointly over the
+                # KEPT frames. Backprop trains policy (frame selection) + recognizer + φ.
+                task_logits, _ = recognizer(z_ar_t, frame_mask=pool_w.squeeze(-1))
+            else:
+                # Paper-literal recognition: mask-pool the per-frame φ logits
+                # (logits_tensor was already computed above for the CFD loss).
+                task_logits = mask_pool(logits_tensor, pool_w)
+            losses_pi = pi_ar_loss(task_logits, y, frame_mask, lam_frame,
+                                   gamma=gamma_miscls, paper_gate=paper_gate)
             # Add noun CE to phi loss when noun head and labels are available
             if logits_noun_tensor is not None and "y_noun" in batch_seq:
-                logits_noun_mean = logits_noun_tensor.mean(dim=1)
+                logits_noun_mean = _pool(logits_noun_tensor)
                 y_noun = batch_seq["y_noun"].to(device)
-                noun_ce = F.cross_entropy(logits_noun_mean, y_noun)
+                noun_ce = F.cross_entropy(logits_noun_mean, y_noun,
+                                          label_smoothing=cfd_w.label_smoothing)
                 # Distil noun from TIM when available (KD + CE), else CE only.
                 if teacher_logits_noun is not None:
                     teacher_noun_mean = teacher_logits_noun.to(device).mean(dim=1)

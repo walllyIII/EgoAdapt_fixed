@@ -69,7 +69,7 @@ def main(device: str = "cpu", d: int = 64, B: int = 2, T: int = 4):
     # ── Shared models ─────────────────────────────────────────────────────────
     phi = CrossModalStudentPhi(n_classes=10, d=d).to(device)
     # Temporal AR recognizer (TeMPLe head) — reasons jointly over the kept keyframes.
-    recognizer = TemporalKeyframeHead(d=d, n_classes=10, n_classes_noun=10).to(device)
+    recognizer = TemporalKeyframeHead(d=d, d_in=2 * d, n_classes=10, n_classes_noun=10).to(device)
 
     # ─────────────────────────────────────────────────────────────────────────
     header("STAGE 1 — Cross-Modal Feature Distillation  (AR / TIM teacher)")

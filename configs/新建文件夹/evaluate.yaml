@@ -1,0 +1,85 @@
+# configs/evaluate.yaml
+# Evaluation config for all 3 tasks using final trained checkpoints.
+# Usage:
+#   python evaluate.py --cfg configs/evaluate.yaml --task all
+#   python evaluate.py --cfg configs/evaluate.yaml --task ar
+#   python evaluate.py --cfg configs/evaluate.yaml --task asl
+#   python evaluate.py --cfg configs/evaluate.yaml --task ba
+
+# ── Model (must match training config exactly) ──────────────────────────────
+model:
+  d: 512   # must match training (default.yaml). Retrain from Stage 1 after this bump.
+  n_classes_ar:   97
+  n_classes_noun: 300
+  n_classes_asl:  2
+  n_classes_ba:   20
+  audio_channels: 1
+  behavior_dim:   3
+  behavior_T:     16
+  dropout:        0.1
+  visual_feat_dim: 2048   # must match training: AR student consumes pre-extracted
+                          # OmniVore/VideoMAE visual features (set 0 for raw-pixel student)
+
+# ── Loss (unused at eval, kept for config compatibility) ────────────────────
+loss:
+  alpha:        0.90
+  beta:         0.85
+  T:            1.0
+  gamma_miscls: 10.0
+  lambdas: [1, 0.05, 0.03]  # [Visual, Audio, Behavior] (paper Table 4)
+  eta1:         0.95
+  eta2:         1.2
+
+# ── Inference temperature (low = sharp/discrete modality selection) ──────────
+tau:
+  start:    0.1
+  end:      0.1
+  schedule: cosine
+
+# ── Runtime ─────────────────────────────────────────────────────────────────
+train:
+  device: cuda
+  seed:   42
+
+  stage1:
+    epochs: 100
+    batch_size: 16
+    lr: 2.0e-4
+    weight_decay: 1.0e-2
+
+  stage2:
+    epochs: 30
+    batch_size: 8
+    lr: 2.0e-4
+    weight_decay: 1.0e-2
+
+  stage3:
+    epochs: 20
+    batch_size: 8
+    lr_phi: 1.0e-4
+    lr_pi:  2.0e-4
+    weight_decay: 1.0e-2
+
+# ── Data ─────────────────────────────────────────────────────────────────────
+data:
+  sequence_T:   8
+  img_size:     224
+  audio_T:      128
+  epic_root:           /root/autodl-tmp/Data/EPIC/EPIC-KITCHENS
+  epic_annot_dir:      /root/autodl-tmp/Data/EPIC/annotations
+  easycom_root:        null  # skip ASL
+  aea_root:            /root/autodl-tmp/Data/AEA_Data
+  epic_visual_feat_dir: /root/autodl-tmp/Data/EPIC/epic_visual_features
+  epic_audio_feat_dir:  /root/autodl-tmp/Data/EPIC/epic_audio_features
+  epic_feat_stride: 12  # features extracted at 5fps on 60fps video (stride=12 frames)
+  num_workers: 2
+
+# ── Checkpoints ──────────────────────────────────────────────────────────────
+ckpt:
+  dir:        checkpoints/
+  save_every: 5
+  resume:     null
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+log:
+  print_every: 10

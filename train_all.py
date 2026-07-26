@@ -23,6 +23,7 @@ import argparse
 import os
 import random
 import sys
+from contextlib import nullcontext
 
 # Make console output robust on non-UTF-8 terminals (e.g. Windows GBK locale),
 # where unicode glyphs like ✓/✅/═ would otherwise raise UnicodeEncodeError.
@@ -63,13 +64,15 @@ from data.datasets import (
 # ── Utils ─────────────────────────────────────────────────────────────────────
 from utils.config import parse_args_and_config
 from utils.logger import TrainLogger, NullLogger
-from utils.schedulers import anneal_tau
+from utils.schedulers import anneal_tau, cosine_warmup_multiplier
+from utils.ema import ModelEma
 from utils.optim import build_adamw, build_joint_optimizer
 from utils.ckpt import save_checkpoint, resume_or_init
 from utils.distributed import (
     init_distributed, is_main_process, get_world_size,
     barrier, cleanup, unwrap, wrap_ddp, set_epoch,
 )
+from utils.inline_eval import build_val_loaders, run_inline_eval
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -84,15 +87,85 @@ def total_steps(loader, epochs):
     return len(loader) * epochs
 
 
+def eval_settings(cfg):
+    """Read the (optional) ``eval:`` config block, with backward-compatible defaults
+    so configs that predate it still run. tau defaults to ``tau.end`` — the same
+    sharp inference temperature evaluate.py uses — so the val curve is comparable
+    across epochs (a moving tau would confound model change with temperature change)."""
+    ev = getattr(cfg, "eval", None)
+
+    def _get(name, default):
+        return getattr(ev, name, default) if ev is not None else default
+
+    max_b = _get("max_batches", 50)
+    tau   = _get("tau", None)
+    return {
+        "enabled":      bool(_get("enabled", True)),
+        "every_epochs": int(_get("every_epochs", 5)),
+        "max_batches":  int(max_b) if max_b is not None else None,
+        "batch_size":   int(_get("batch_size", 4)),
+        "tau":          float(tau) if tau is not None else float(cfg.tau.end),
+    }
+
+
+def _eval_logger(ctx, stage):
+    """Get-or-create a per-STAGE eval CSV logger. Separate files (eval_log_stageN.csv)
+    because each stage logs a different metric set (S1: AR only; S2: AR+ASL+BA; S3: AR)
+    — one shared CSV can't hold a stable column schema, but per-stage files can. Huge
+    print_every → the logger never double-prints (the tables come from print_*_results)."""
+    loggers = ctx["eval_loggers"]
+    if stage not in loggers:
+        if is_main_process():
+            path = os.path.join(ctx["eval_log_dir"], f"eval_log_stage{stage}.csv")
+            loggers[stage] = TrainLogger(csv_path=path, print_every=10**9)
+        else:
+            loggers[stage] = NullLogger()
+    return loggers[stage]
+
+
+def _maybe_eval(*, stage, epoch, n_epochs, step, ctx, tasks, models,
+                val_loaders, device, no_policy_ar):
+    """Run periodic eval on rank 0 when this epoch hits the interval OR is the stage's
+    last epoch. Returns the AR primary score (or None). No-op on non-main ranks / when
+    eval is disabled."""
+    ev = ctx["eval"]
+    if not (ev["enabled"] and is_main_process()):
+        return None
+    is_last = (epoch + 1) == int(n_epochs)
+    if not ((epoch + 1) % ev["every_epochs"] == 0 or is_last):
+        return None
+    return run_inline_eval(
+        stage=stage, epoch=epoch + 1, step=step, tasks=tasks,
+        models=models, loaders=val_loaders, device=device,
+        tau=ev["tau"], max_batches=ev["max_batches"],
+        logger=_eval_logger(ctx, stage), no_policy_ar=no_policy_ar,
+    )
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # ── STAGE 1 ───────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
-def run_stage1(cfg, phi, recognizer, teacher, device, logger, ctx):
+def build_lr_scheduler(cfg, opt, n_total):
+    """LambdaLR with linear warmup + cosine decay, or None when disabled.
+
+    ``train.warmup_frac`` (default 0.05) of the stage's steps are warmup. Set
+    ``train.lr_schedule: none`` to restore the previous constant-LR behaviour.
+    """
+    if str(getattr(cfg.train, "lr_schedule", "cosine")).lower() in ("none", "off", ""):
+        return None
+    warmup = int(float(getattr(cfg.train, "warmup_frac", 0.05)) * max(n_total, 1))
+    return torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda step: cosine_warmup_multiplier(step, warmup, max(n_total, 1))
+    )
+
+
+def run_stage1(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
     s1 = cfg.train.stage1
     cfd_w = CFDLossWeights(
         alpha=cfg.loss.alpha,
         beta=cfg.loss.beta,
         T=cfg.loss.T,
+        label_smoothing=float(getattr(cfg.loss, "label_smoothing", 0.0)),
     )
 
     # ── Data ─────────────────────────────────────────────────────────────────
@@ -120,18 +193,32 @@ def run_stage1(cfg, phi, recognizer, teacher, device, logger, ctx):
         distributed=ctx["distributed"],
     )
 
-    # Wrap phi AND the temporal recognizer in DDP (both trained in Stage 1). Each is
-    # its own DDP module so both get their gradients all-reduced when called via
-    # forward inside the step. The single optimizer covers both.
+    # Wrap phi AND the temporal recognizer in DDP (both trained in Stage 1, when the
+    # recognizer exists — "fixed" mode). Each is its own DDP module so both get their
+    # gradients all-reduced when called via forward inside the step. The single
+    # optimizer covers both. In "paper" mode (recognizer=None) only phi is wrapped.
     phi_ddp   = wrap_ddp(phi, ctx["local_rank"])
-    recog_ddp = wrap_ddp(recognizer, ctx["local_rank"])
-    opt = build_adamw(torch.nn.ModuleList([phi, recognizer]),
-                      lr=float(s1.lr), weight_decay=float(s1.weight_decay))
+    recog_ddp = wrap_ddp(recognizer, ctx["local_rank"]) if recognizer is not None else None
+    trainable = [phi] + ([recognizer] if recognizer is not None else [])
+    opt = build_adamw(torch.nn.ModuleList(trainable),
+                      lr=float(s1.lr), weight_decay=float(s1.weight_decay),
+                      backbone_lr_mult=float(getattr(cfg.train, "backbone_lr_mult", 1.0)))
 
     meta   = resume_or_init(cfg.ckpt.resume, unwrap(phi_ddp), opt, device)
     start_epoch = meta.get("epoch", 0)
     global_step = meta.get("step",  0)
     n_total = total_steps(loader, int(s1.epochs))
+    sched   = build_lr_scheduler(cfg, opt, n_total)
+    # AR has no behavior modality; drop its constant z_b from the fusion (model.ar_use_behavior).
+    ar_use_beh = bool(getattr(cfg.model, "ar_use_behavior", True))
+    _ema_decay = float(getattr(cfg.train, "ema_decay", 0.0))
+    ema = ModelEma(unwrap(phi_ddp), decay=_ema_decay) if _ema_decay > 0 else None
+
+    # In-training eval: AR only (no policy trained yet → keep all frames). Build the
+    # val loader once (rank 0) and track the best AR score for stage1_best.pt.
+    do_eval     = ctx["eval"]["enabled"] and is_main_process()
+    val_loaders = build_val_loaders(cfg, ("ar",), ctx["eval"]["batch_size"]) if do_eval else {}
+    best_score  = -float("inf")
 
     if is_main_process():
         print(f"\n{'═'*60}")
@@ -143,21 +230,54 @@ def run_stage1(cfg, phi, recognizer, teacher, device, logger, ctx):
         set_epoch(loader, epoch)
         for batch in loader:
             losses = s1_step_seq(phi_ddp, teacher, batch, cfd_w, opt, device,
-                                 recognizer=recog_ddp)
+                                 recognizer=recog_ddp, use_behavior=ar_use_beh)
             logger.log(stage=1, epoch=epoch, step=global_step, losses=losses)
+            if sched is not None:
+                sched.step()
+            if ema is not None:
+                ema.update(phi_ddp)
             global_step += 1
 
         # Checkpoint (rank 0 only; save the unwrapped module's weights)
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0 and is_main_process():
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage1_e{epoch+1:03d}.pt"),
                             unwrap(phi_ddp), opt, global_step, epoch + 1)
-            save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage1_recog_e{epoch+1:03d}.pt"),
-                            unwrap(recog_ddp), opt, global_step, epoch + 1)
+            if recog_ddp is not None:
+                save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage1_recog_e{epoch+1:03d}.pt"),
+                                unwrap(recog_ddp), opt, global_step, epoch + 1)
+
+        # ── Periodic eval (rank 0) — pass UNWRAPPED modules (no DDP forward) ──────
+        # Evaluate (and checkpoint-select on) the EMA weights when EMA is enabled —
+        # they are what should ship, so model selection must see them.
+        _eval_ctx = ema.swapped_in(phi_ddp) if ema is not None else nullcontext()
+        with _eval_ctx:
+            score = _maybe_eval(
+                stage=1, epoch=epoch, n_epochs=s1.epochs, step=global_step, ctx=ctx,
+                tasks=("ar",),
+                models={"phi": unwrap(phi_ddp), "pi_ar": pi_ar,
+                        "recognizer": unwrap(recog_ddp), "pi_ab": None},
+                val_loaders=val_loaders, device=device, no_policy_ar=True,
+            )
+            if ema is not None and is_main_process():
+                save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_ema.pt"),
+                                unwrap(phi_ddp), opt, global_step, epoch + 1)
+        if score is not None and score > best_score:
+            best_score = score
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_best.pt"),
+                            unwrap(phi_ddp), opt, global_step, epoch + 1,
+                            extra={"eval_ar_score": score})
+            if recog_ddp is not None:
+                save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_recog_best.pt"),
+                                unwrap(recog_ddp), opt, global_step, epoch + 1,
+                                extra={"eval_ar_score": score})
+        if ctx["eval"]["enabled"]:
+            barrier()   # all ranks resync before the next epoch
 
     # Save final
     if is_main_process():
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_final.pt"), unwrap(phi_ddp), opt, global_step, int(s1.epochs))
-        save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_recog_final.pt"), unwrap(recog_ddp), opt, global_step, int(s1.epochs))
+        if recog_ddp is not None:
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage1_recog_final.pt"), unwrap(recog_ddp), opt, global_step, int(s1.epochs))
         print("  Stage 1 complete ✓")
     barrier()
 
@@ -239,6 +359,14 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
     n_total = max(steps_per_epoch * int(s2.epochs), 1)
     global_step = 0
 
+    # In-training eval mirrors the tasks actually being trained. AR uses the (now
+    # training) policy path. Best is driven by AR action top-1 → stage2_best.pt (pi_ar);
+    # ASL/BA are still printed + logged, they just don't gate the checkpoint.
+    do_eval     = ctx["eval"]["enabled"] and is_main_process()
+    eval_tasks  = tuple(t for t in ("ar", "asl", "ba") if t in train_tasks)
+    val_loaders = build_val_loaders(cfg, eval_tasks, ctx["eval"]["batch_size"]) if do_eval else {}
+    best_score  = -float("inf")
+
     if is_main_process():
         print(f"\n{'═'*60}")
         print(f"  STAGE 2 — Policy Learning (AR + ASL + BA)")
@@ -262,7 +390,9 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
                     phi, pi_ar_ddp, batch_seq, lam_frame,
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt_ar, device=device,
-                    recognizer=recognizer,
+                    recognizer=recognizer, paper_gate=ctx["paper_gate"],
+                    use_behavior=bool(getattr(cfg.model, "ar_use_behavior", True)),
+                    frame_gating=str(getattr(cfg.train, "frame_gating", "compact")),
                 )
                 logger.log(2, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
                 global_step += 1
@@ -275,6 +405,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
                     phi, pi_ab_ddp, batch_seq, lambdas, task="asl",
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt_ab, device=device,
+                    paper_gate=ctx["paper_gate"],
                 )
                 logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
                 global_step += 1
@@ -287,6 +418,7 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
                     phi, pi_ab_ddp, batch_seq, lambdas, task="ba",
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt_ab, device=device,
+                    paper_gate=ctx["paper_gate"],
                 )
                 logger.log(2, epoch, global_step, {f"ba_{k}": v for k, v in losses.items()})
                 global_step += 1
@@ -294,6 +426,23 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0 and is_main_process():
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage2_e{epoch+1:03d}.pt"), unwrap(pi_ar_ddp), opt_ar, global_step, epoch + 1)
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage2_pi_ab_e{epoch+1:03d}.pt"), unwrap(pi_ab_ddp), opt_ab, global_step, epoch + 1)
+
+        # ── Periodic eval (rank 0). phi & recognizer are frozen/plain here; pass the
+        # unwrapped policy nets. Best (AR) → stage2_best.pt (pi_ar). ──────────────
+        score = _maybe_eval(
+            stage=2, epoch=epoch, n_epochs=s2.epochs, step=global_step, ctx=ctx,
+            tasks=eval_tasks,
+            models={"phi": phi, "pi_ar": unwrap(pi_ar_ddp),
+                    "recognizer": recognizer, "pi_ab": unwrap(pi_ab_ddp)},
+            val_loaders=val_loaders, device=device, no_policy_ar=False,
+        )
+        if score is not None and score > best_score:
+            best_score = score
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_best.pt"),
+                            unwrap(pi_ar_ddp), opt_ar, global_step, epoch + 1,
+                            extra={"eval_ar_score": score})
+        if ctx["eval"]["enabled"]:
+            barrier()
 
     if is_main_process():
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_final.pt"),       unwrap(pi_ar_ddp), opt_ar, global_step, int(s2.epochs))
@@ -318,7 +467,8 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
     s3 = cfg.train.stage3
     lambdas   = list(cfg.loss.lambdas)
     lam_frame = float(getattr(cfg.loss, "lambda_frame", 1.0))   # AR keyframe budget
-    cfd_w   = CFDLossWeights(alpha=float(cfg.loss.alpha), beta=float(cfg.loss.beta), T=float(cfg.loss.T))
+    cfd_w   = CFDLossWeights(alpha=float(cfg.loss.alpha), beta=float(cfg.loss.beta), T=float(cfg.loss.T),
+                             label_smoothing=float(getattr(cfg.loss, "label_smoothing", 0.0)))
 
     loader = build_epic_seq_loader(
         epic_root=getattr(cfg.data, "epic_root", None),
@@ -341,25 +491,50 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
         distributed=ctx["distributed"],
     )
 
-    # Joint finetuning: phi, the temporal recognizer AND pi_ar receive gradients →
-    # wrap all three in DDP (each called via forward inside the step, so each syncs).
+    # Joint finetuning: phi, pi_ar, AND (in "fixed" mode) the temporal recognizer
+    # receive gradients → wrap each in DDP (called via forward inside the step, so
+    # each syncs). In "paper" mode recognizer is None and gets no DDP wrap / param
+    # group — there is nothing to jointly finetune besides phi + pi_ar.
     phi_ddp   = wrap_ddp(phi,        ctx["local_rank"])
-    recog_ddp = wrap_ddp(recognizer, ctx["local_rank"])
+    recog_ddp = wrap_ddp(recognizer, ctx["local_rank"]) if recognizer is not None else None
     pi_ar_ddp = wrap_ddp(pi_ar,      ctx["local_rank"])
-    # Single optimizer: phi + recognizer at lr_phi (recognition model), pi at lr_pi.
-    opt = torch.optim.AdamW([
-        {"params": unwrap(phi_ddp).parameters(),   "lr": float(s3.lr_phi),
-         "weight_decay": float(s3.weight_decay)},
-        {"params": unwrap(recog_ddp).parameters(), "lr": float(s3.lr_phi),
-         "weight_decay": float(s3.weight_decay)},
+    # Single optimizer: phi (+ recognizer, if present) at lr_phi, pi at lr_pi.
+    # Split φ so an ImageNet-pretrained vision backbone can finetune at a lower LR
+    # than the randomly-initialised fusion/heads around it (train.backbone_lr_mult;
+    # 1.0 = no split, the from-scratch default). See utils/optim.build_adamw.
+    _bb_mult = float(getattr(cfg.train, "backbone_lr_mult", 1.0))
+    _phi     = unwrap(phi_ddp)
+    _bb_ids  = {id(p) for p in _phi.vision_enc.parameters()} if _bb_mult != 1.0 else set()
+    param_groups = [
+        {"params": [p for p in _phi.parameters() if id(p) not in _bb_ids],
+         "lr": float(s3.lr_phi), "weight_decay": float(s3.weight_decay)},
         {"params": unwrap(pi_ar_ddp).parameters(), "lr": float(s3.lr_pi),
          "weight_decay": float(s3.weight_decay)},
-    ])
+    ]
+    if _bb_ids:
+        param_groups.append(
+            {"params": list(_phi.vision_enc.parameters()),
+             "lr": float(s3.lr_phi) * _bb_mult, "weight_decay": float(s3.weight_decay)})
+    if recog_ddp is not None:
+        param_groups.append(
+            {"params": unwrap(recog_ddp).parameters(), "lr": float(s3.lr_phi),
+             "weight_decay": float(s3.weight_decay)})
+    opt = torch.optim.AdamW(param_groups)
 
     n_total     = total_steps(loader, int(s3.epochs))
+    sched       = build_lr_scheduler(cfg, opt, n_total)
+    _drop_ar_beh = not bool(getattr(cfg.model, "ar_use_behavior", True))
+    _ema_decay3  = float(getattr(cfg.train, "ema_decay", 0.0))
+    ema3 = ModelEma(unwrap(phi_ddp), decay=_ema_decay3) if _ema_decay3 > 0 else None
     global_step = 0
     T_seq       = int(cfg.data.sequence_T)
     n_classes   = int(cfg.model.n_classes_ar)
+
+    # In-training eval: AR through the jointly-trained policy. Best (AR action top-1)
+    # snapshots all three jointly-trained modules (phi + pi_ar + recognizer).
+    do_eval     = ctx["eval"]["enabled"] and is_main_process()
+    val_loaders = build_val_loaders(cfg, ("ar",), ctx["eval"]["batch_size"]) if do_eval else {}
+    best_score  = -float("inf")
 
     if is_main_process():
         print(f"\n{'═'*60}")
@@ -408,8 +583,15 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
                 optimizer=opt,
                 device=device,
                 recognizer=recog_ddp,
+                paper_gate=ctx["paper_gate"],
+                drop_ar_behavior=_drop_ar_beh,
+                frame_gating=str(getattr(cfg.train, "frame_gating", "compact")),
             )
             logger.log(3, epoch, global_step, losses)
+            if sched is not None:
+                sched.step()
+            if ema3 is not None:
+                ema3.update(phi_ddp)
             global_step += 1
 
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0 and is_main_process():
@@ -418,9 +600,35 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
             # Also persist the jointly-finetuned AR policy (was previously lost).
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage3_pi_ar_e{epoch+1:03d}.pt"),
                             unwrap(pi_ar_ddp), opt, global_step, epoch + 1)
-            # …and the jointly-finetuned temporal recognizer (needed by evaluate.py).
-            save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage3_recog_e{epoch+1:03d}.pt"),
-                            unwrap(recog_ddp), opt, global_step, epoch + 1)
+            # …and the jointly-finetuned temporal recognizer (needed by evaluate.py),
+            # when this run has one ("fixed" mode).
+            if recog_ddp is not None:
+                save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage3_recog_e{epoch+1:03d}.pt"),
+                                unwrap(recog_ddp), opt, global_step, epoch + 1)
+
+        # ── Periodic eval (rank 0) — unwrap all three DDP modules. Best → the full
+        # stage3_*_best.pt trio so evaluate.py can load a matched best set. ────────
+        score = _maybe_eval(
+            stage=3, epoch=epoch, n_epochs=s3.epochs, step=global_step, ctx=ctx,
+            tasks=("ar",),
+            models={"phi": unwrap(phi_ddp), "pi_ar": unwrap(pi_ar_ddp),
+                    "recognizer": unwrap(recog_ddp), "pi_ab": None},
+            val_loaders=val_loaders, device=device, no_policy_ar=False,
+        )
+        if score is not None and score > best_score:
+            best_score = score
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_best.pt"),
+                            unwrap(phi_ddp), opt, global_step, epoch + 1,
+                            extra={"eval_ar_score": score})
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_pi_ar_best.pt"),
+                            unwrap(pi_ar_ddp), opt, global_step, epoch + 1,
+                            extra={"eval_ar_score": score})
+            if recog_ddp is not None:
+                save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_recog_best.pt"),
+                                unwrap(recog_ddp), opt, global_step, epoch + 1,
+                                extra={"eval_ar_score": score})
+        if ctx["eval"]["enabled"]:
+            barrier()
 
     if is_main_process():
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_final.pt"), unwrap(phi_ddp), opt, global_step, int(s3.epochs))
@@ -428,8 +636,10 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
         # pi_ar (matching the Stage-3 phi); otherwise eval mixes Stage-3 phi with a
         # stale Stage-2 policy.
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_pi_ar_final.pt"), unwrap(pi_ar_ddp), opt, global_step, int(s3.epochs))
-        # The recognizer is what produces the AR prediction at eval — persist it too.
-        save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_recog_final.pt"), unwrap(recog_ddp), opt, global_step, int(s3.epochs))
+        # The recognizer is what produces the AR prediction at eval — persist it too
+        # (only exists in "fixed" mode).
+        if recog_ddp is not None:
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_recog_final.pt"), unwrap(recog_ddp), opt, global_step, int(s3.epochs))
         print("  Stage 3 complete ✓")
     barrier()
 
@@ -470,6 +680,13 @@ def main():
     logger   = (TrainLogger(csv_path=log_path, print_every=int(cfg.log.print_every))
                 if is_main_process() else NullLogger())
 
+    # In-training eval settings. Val metrics go to per-stage eval_log_stageN.csv files
+    # (kept apart from train losses, and one-file-per-stage so each has a stable schema
+    # — see _eval_logger). Loggers are created lazily on first eval.
+    ctx["eval"]         = eval_settings(cfg)
+    ctx["eval_log_dir"] = str(cfg.ckpt.dir)
+    ctx["eval_loggers"] = {}
+
     if is_main_process():
         print("\n" + "═" * 60)
         print("  EgoAdapt — Training Launcher")
@@ -479,6 +696,12 @@ def main():
         print(f"  feature dim : {d}")
         print(f"  start stage : {known.start_stage}")
         print(f"  ckpt dir    : {cfg.ckpt.dir}")
+        _ev = ctx["eval"]
+        if _ev["enabled"]:
+            print(f"  eval        : every {_ev['every_epochs']} ep + stage-end  "
+                  f"(max_batches={_ev['max_batches']}, tau={_ev['tau']}) → eval_log.csv")
+        else:
+            print(f"  eval        : disabled")
 
     # ── Teacher (built first so its feature dim can size phi.align_proj) ───────
     teacher = TIMTeacher(
@@ -505,30 +728,84 @@ def main():
         dropout=float(cfg.model.dropout),
         teacher_feat_dim=teacher.feature_dim,
         visual_feat_dim=int(getattr(cfg.model, "visual_feat_dim", 0)) or None,
+        audio_feat_dim=int(getattr(cfg.model, "audio_feat_dim", 0)) or None,
+        tsm=bool(getattr(cfg.model, "tsm", False)),
+        tsm_fold_div=int(getattr(cfg.model, "tsm_fold_div", 8)),
+        vision_backbone=str(getattr(cfg.model, "vision_backbone", "custom")),
     ).to(device)
 
+    # Optional ImageNet-pretrained initialisation for the raw-pixel FasterNet vision
+    # student. Training a ~1M-param CNN from scratch on EPIC's ~67k segments is the
+    # single largest remaining gap in "paper" mode (visual_feat_dim=0); the paper's
+    # FasterNet backbone is an ImageNet-pretrained one. Point model.pretrained_vision
+    # at a FasterNet ImageNet state_dict (https://github.com/JierunChen/FasterNet).
+    # Loaded with strict=False and reported, so a partial/mismatched load is visible
+    # rather than silently leaving the encoder random.
+    _pv = getattr(cfg.model, "pretrained_vision", None)
+    if _pv:
+        if hasattr(phi.vision_enc, "load_pretrained"):
+            # Official FasterNet backbone — its loader normalises Lightning/DDP key
+            # prefixes, remaps TSM-wrapped names, and RAISES if nothing matched.
+            phi.vision_enc.load_pretrained(_pv, device=device)
+        elif os.path.isfile(_pv):
+            _sd = torch.load(_pv, map_location=device)
+            _sd = _sd.get("state_dict", _sd.get("model", _sd))
+            _sd = {k.replace("backbone.", "").replace("module.", ""): v for k, v in _sd.items()}
+            _inc = phi.vision_enc.load_state_dict(_sd, strict=False)
+            _n_loaded = len(phi.vision_enc.state_dict()) - len(_inc.missing_keys)
+            print(f"[phi] vision_enc pretrained init from {_pv}: "
+                  f"{_n_loaded}/{len(phi.vision_enc.state_dict())} tensors loaded, "
+                  f"{len(_inc.missing_keys)} missing, {len(_inc.unexpected_keys)} unexpected")
+            if _n_loaded == 0:
+                print("[phi][WARNING] NO vision weights matched — key names differ from "
+                      "this repo's VisionEncoder. The encoder is still RANDOM.")
+        else:
+            print(f"[phi][WARNING] model.pretrained_vision={_pv!r} not found — "
+                  "vision_enc stays randomly initialised.")
+
+    phi.ar_use_behavior = bool(getattr(cfg.model, "ar_use_behavior", True))
+
     pi_ar = PolicyNetAR(d_feat=d).to(device)
-    # Temporal AR recognizer (TeMPLe head): reasons jointly over the KEPT keyframes so
-    # policy selection actually drives the prediction. Shared across all 3 stages.
+    # use_recognizer_head=True ("fixed" mode, default — preserves existing behavior
+    # and checkpoints): AR is classified by the separate TemporalKeyframeHead, which
+    # reasons jointly over the KEPT keyframes so policy selection actually drives the
+    # prediction. False ("paper" mode, e.g. configs/paper.yaml): no recognizer — every
+    # AR train/eval step falls back to mask-pooling INDEPENDENT per-frame phi logits,
+    # the paper's literal §3.2 design (see evaluate_ar / train_step_policy_ar docs).
+    use_recognizer_head = bool(getattr(cfg.model, "use_recognizer_head", True))
+    ctx["paper_gate"]    = bool(getattr(cfg.loss, "paper_efficiency_gate", False))
     recognizer = TemporalKeyframeHead(
         d=d,
+        d_in=2 * d,   # AR token = concat(z_v, z_a): live modalities only, full width
         n_classes=int(cfg.model.n_classes_ar),
         n_classes_noun=int(getattr(cfg.model, "n_classes_noun", 300)),
         n_layers=int(getattr(cfg.model, "recog_layers", 2)),
         dropout=float(cfg.model.dropout),
-    ).to(device)
+    ).to(device) if use_recognizer_head else None
     pi_ab = PolicyNetASL_BA(
         d_feat=d, n_modalities=3,
         n_classes_asl=int(cfg.model.n_classes_asl),
         n_classes_ba=int(cfg.model.n_classes_ba),
     ).to(device)
 
+    if is_main_process():
+        mode = "fixed (TemporalKeyframeHead + smooth policy loss)" \
+            if (use_recognizer_head and not ctx["paper_gate"]) else \
+            "paper-faithful (no recognizer, mask-pooled per-frame logits)" \
+            if (not use_recognizer_head and ctx["paper_gate"]) else \
+            f"mixed (use_recognizer_head={use_recognizer_head}, paper_efficiency_gate={ctx['paper_gate']})"
+        print(f"  AR mode     : {mode}")
+
     if known.ckpt_phi:
         from utils.ckpt import load_checkpoint
         load_checkpoint(known.ckpt_phi, phi, device=device, strict=False)
     if known.ckpt_recog:
-        from utils.ckpt import load_checkpoint
-        load_checkpoint(known.ckpt_recog, recognizer, device=device, strict=False)
+        if recognizer is not None:
+            from utils.ckpt import load_checkpoint
+            load_checkpoint(known.ckpt_recog, recognizer, device=device, strict=False)
+        elif is_main_process():
+            print("[WARNING] --ckpt_recog given but model.use_recognizer_head is "
+                  "false (paper mode has no recognizer) — ignoring.")
     if known.ckpt_pi_ar:
         from utils.ckpt import load_checkpoint
         load_checkpoint(known.ckpt_pi_ar, pi_ar, device=device, strict=False)
@@ -536,14 +813,15 @@ def main():
         from utils.ckpt import load_checkpoint
         load_checkpoint(known.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
-    if known.start_stage > 1 and not known.ckpt_recog and is_main_process():
+    if (use_recognizer_head and known.start_stage > 1 and not known.ckpt_recog
+            and is_main_process()):
         print("\n[WARNING] Starting at stage >= 2 without --ckpt_recog: the temporal "
               "recognizer is RANDOM. AR results will be meaningless until you pass the "
               "stage-1 recognizer (checkpoints/stage1_recog_final.pt).\n")
 
     # ── Run stages ───────────────────────────────────────────────────────────
     if known.start_stage <= 1:
-        run_stage1(cfg, phi, recognizer, teacher, device, logger, ctx)
+        run_stage1(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx)
 
     if known.start_stage <= 2:
         train_tasks = [t.strip() for t in known.train_tasks.split(",")]
@@ -553,11 +831,15 @@ def main():
         run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx)
 
     logger.close()
+    for _lg in ctx["eval_loggers"].values():
+        _lg.close()
 
     if is_main_process():
         print(f"\n{'═'*60}")
         print("  ALL STAGES COMPLETE ✅")
         print(f"  Logs saved to: {log_path}")
+        if ctx["eval"]["enabled"]:
+            print(f"  Eval metrics : {os.path.join(str(cfg.ckpt.dir), 'eval_log_stage*.csv')}")
         print(f"{'═'*60}\n")
 
     cleanup()

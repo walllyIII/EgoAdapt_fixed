@@ -38,6 +38,35 @@ def anneal_tau(
     return max(tau_end, min(tau_start, tau))
 
 
+def cosine_warmup_multiplier(
+    step: int,
+    warmup_steps: int,
+    total_steps: int,
+    min_scale: float = 0.01,
+) -> float:
+    """LR *multiplier* for torch.optim.lr_scheduler.LambdaLR: linear warmup → cosine decay.
+
+    Returns a value in [min_scale, 1.0] to be multiplied with each param group's
+    configured lr, so per-group learning rates (e.g. Stage-3's lr_phi vs lr_pi) keep
+    their relative scale.
+
+    Both pieces are standard practice rather than tuning choices: linear warmup avoids
+    the large early updates that destabilise AdamW on a freshly-initialised network
+    (Goyal et al. 2017), and cosine decay is the default schedule for the video
+    recognition recipes this pipeline follows (Loshchilov & Hutter, ICLR 2017).
+    Previously the LR was constant for the whole run, which leaves the student
+    oscillating around a minimum it never settles into.
+    """
+    if total_steps <= 1:
+        return 1.0
+    if warmup_steps > 0 and step < warmup_steps:
+        return max(min_scale, (step + 1) / warmup_steps)
+    progress = (step - warmup_steps) / max(total_steps - warmup_steps, 1)
+    progress = min(max(progress, 0.0), 1.0)
+    cosine   = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return min_scale + (1.0 - min_scale) * cosine
+
+
 def warmup_cosine_lr(
     step: int,
     warmup_steps: int,

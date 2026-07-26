@@ -37,6 +37,7 @@ from models.policy_pi_avloc_ba import PolicyNetASL_BA
 from utils.config import load_config
 from utils.ckpt import load_checkpoint
 from utils.efficiency import measure_efficiency, print_efficiency, EnergyConfig
+from utils.frame_gating import gated_phi_forward, mask_pool
 from data.datasets import (
     build_epic_seq_loader,
     build_easycom_loader,
@@ -69,50 +70,67 @@ def _angular_error_deg(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor
 # ── AR ────────────────────────────────────────────────────────────────────────
 
 @torch.no_grad()
-def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False):
+def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False,
+                max_batches=None, use_behavior=None, frame_gating="compact"):
     """
     Verb / Noun / Action top-1 accuracy — matches paper Table 1.
     Action is correct when BOTH verb and noun are correct.
 
-    The prediction is produced by the temporal recognizer (``TemporalKeyframeHead``):
-    per-frame joint embeddings z_phi are stacked into a (B, T, d) sequence and the
-    recognizer reasons jointly over the KEPT keyframes (masked self-attention +
-    mask-pool). The AR policy pi_ar picks the keyframes, so selecting the informative
-    frames genuinely changes the prediction (paper: TeMPLe temporal policy).
+    Two recognition modes, selected by ``recognizer``:
+
+    * ``recognizer`` given ("fixed" mode) — per-frame joint embeddings are stacked
+      into a (B, T, d) sequence and the temporal recognizer (``TemporalKeyframeHead``)
+      reasons jointly over the KEPT keyframes (masked self-attention + mask-pool).
+      Selecting the informative frames genuinely changes the prediction.
+    * ``recognizer=None`` (paper mode) — literal paper §3.2 "Action Recognition":
+      each frame is classified independently by φ's own fusion head, and the T
+      per-frame logits are mask-pooled by the policy's frame_mask. This reproduces
+      the paper's design as published, including its known property that keyframe
+      selection barely moves the argmax (near-identical per-frame logits).
 
     no_policy=True bypasses pi_ar and keeps ALL T frames (frame_mask=1) → the
-    recognizer's "w/o TeMPLe" number (fair comparison against the paper's non-policy
-    row). The default path (no_policy=False) routes frames through pi_ar.
+    "w/o TeMPLe" number (fair comparison against the paper's non-policy row). The
+    default path (no_policy=False) routes frames through pi_ar.
+
+    max_batches caps how many val batches are consumed (None = full loader) — used
+    by the in-training periodic eval to keep a fast cadence.
     """
     phi.eval()
     pi_ar.eval()
-    recognizer.eval()
+    if recognizer is not None:
+        recognizer.eval()
+    # AR has no behavior modality. The convention is carried on phi itself (set from
+    # model.ar_use_behavior when it is built) so every eval entry point — this script,
+    # utils/inline_eval, efficiency measurement — agrees without extra plumbing, and
+    # a checkpoint can never be evaluated under a different fusion than it trained on.
+    if use_behavior is None:
+        use_behavior = bool(getattr(phi, "ar_use_behavior", True))
 
     verb_ok = noun_ok = action_ok = total = 0
     frame_util = 0.0          # mean fraction of frames the policy keeps
     n_batches  = 0
     has_noun   = False
 
-    for batch in loader:
+    for bi, batch in enumerate(loader):
+        if max_batches is not None and bi >= max_batches:
+            break
         B, T   = batch["I_seq"].shape[:2]
         y_verb = batch.get("y_verb", batch["y"]).to(device)
         y_noun = batch.get("y_noun")
         if y_noun is not None:
             y_noun = y_noun.to(device)
 
-        z_audio_seq = []
-        z_phi_seq   = []
-        for t in range(T):
-            out = phi(
-                batch["I_seq"][:, t].to(device),
-                batch["A_seq"][:, t].to(device),
-                batch["B_seq"][:, t].to(device),
-            )
-            z_audio_seq.append(out["z_a"])           # audio feature → audio-driven policy
-            z_phi_seq.append(out["z_phi"])           # joint token → temporal recognizer
+        I_seq = batch["I_seq"].to(device)
+        A_seq = batch["A_seq"].to(device)
+        B_seq = batch["B_seq"].to(device)
 
-        z_audio_tensor = torch.stack(z_audio_seq, dim=1)   # (B, T, d)
-        z_phi_tensor   = torch.stack(z_phi_seq,   dim=1)   # (B, T, d)
+        # ── 1. Audio preview over EVERY frame ────────────────────────────────
+        # This is what drives keyframe selection ("audio previewing"), so it is
+        # genuinely paid for on all T frames — and utils/efficiency.py charges it
+        # that way (frames_a = T, independent of frame_util).
+        z_audio_tensor = phi.encode_audio(
+            A_seq.reshape(B * T, *A_seq.shape[2:])
+        ).reshape(B, T, -1)                                  # (B, T, d)
 
         if no_policy:
             # "w/o TeMPLe": keep every frame, bypass pi_ar entirely.
@@ -121,12 +139,54 @@ def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False
             pi_out     = pi_ar(z_audio_tensor, tau=tau, hard=True)
             frame_mask = pi_out["frame_mask"]        # (B, T) keyframe selection
 
-        verb_logits, noun_logits = recognizer(z_phi_tensor, frame_mask=frame_mask)
+        # ── 2. Vision + fusion on the KEPT frames only ───────────────────────
+        # frame_gating="compact" (default) runs the visual encoder and the fusion
+        # head on exactly the frames the policy selected, which is what the paper's
+        # efficiency claim describes and what utils/efficiency.py bills for. The old
+        # "mask" path encoded all T frames and merely down-weighted the dropped ones
+        # in the pool — with TSM that is not equivalent (a dropped frame still feeds
+        # its neighbours through the shift), so it measures accuracy the reported
+        # GMACs/Energy do not pay for. Keep "mask" only to reproduce older numbers.
+        if frame_gating == "compact":
+            # Identical code path to Stage 2/3 training (utils/frame_gating) — the gate
+            # must not be computed even slightly differently on the two sides.
+            g = gated_phi_forward(phi, I_seq, B_seq, z_audio_tensor, frame_mask,
+                                  use_behavior=use_behavior, phi_no_grad=True)
+            pool_w        = g["pool_w"]
+            z_ar_tensor   = g["z_ar"]
+            logits_tensor = g["logits"]
+            noun_tensor   = g["logits_noun"]
+            frame_mask    = g["eff_mask"]
+        else:
+            out = phi(
+                I_seq.reshape(B * T, *I_seq.shape[2:]),
+                A_seq.reshape(B * T, *A_seq.shape[2:]),
+                B_seq.reshape(B * T, *B_seq.shape[2:]),
+                n_segment=T, use_behavior=use_behavior,
+            )
+            pool_w        = frame_mask.unsqueeze(-1)             # (B, T, 1)
+            z_ar_tensor   = out["z_ar"].reshape(B, T, -1)
+            logits_tensor = out["logits"].reshape(B, T, -1)
+            noun_tensor   = (out["logits_noun"].reshape(B, T, -1)
+                             if out.get("logits_noun") is not None else None)
+
+        if recognizer is not None:
+            verb_logits, noun_logits = recognizer(
+                z_ar_tensor, frame_mask=pool_w.squeeze(-1))
+        else:
+            # Paper-literal recognition: mask-pool the per-frame φ logits. With TSM
+            # these carry their neighbours' features, so the pooled argmax responds to
+            # WHICH frames the policy keeps (without TSM this pool is permutation-
+            # invariant in t and the policy cannot move the prediction).
+            verb_logits = mask_pool(logits_tensor, pool_w)
+            noun_logits = None
+            if noun_tensor is not None:
+                noun_logits = mask_pool(noun_tensor, pool_w)
 
         v_correct = (verb_logits.argmax(-1) == y_verb)
         verb_ok  += v_correct.sum().item()
 
-        if y_noun is not None:
+        if y_noun is not None and noun_logits is not None:
             has_noun = True
             n_correct = (noun_logits.argmax(-1) == y_noun)
             noun_ok   += n_correct.sum().item()
@@ -149,9 +209,11 @@ def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False
 # ── ASL ───────────────────────────────────────────────────────────────────────
 
 @torch.no_grad()
-def evaluate_asl(phi, pi_ab, loader, device, tau=0.1):
+def evaluate_asl(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
     """
     mAP for Active Speaker Localization — matches paper Table 2.
+
+    max_batches caps how many val batches are consumed (None = full loader).
     """
     phi.eval()
     pi_ab.eval()
@@ -161,7 +223,9 @@ def evaluate_asl(phi, pi_ab, loader, device, tau=0.1):
     utilisation = torch.zeros(pi_ab.n_modalities)
     n_batches   = 0
 
-    for batch in loader:
+    for bi, batch in enumerate(loader):
+        if max_batches is not None and bi >= max_batches:
+            break
         B, T = batch["I_seq"].shape[:2]
         y    = batch["y_asl"].to(device)
 
@@ -204,10 +268,12 @@ def evaluate_asl(phi, pi_ab, loader, device, tau=0.1):
 # ── BA ────────────────────────────────────────────────────────────────────────
 
 @torch.no_grad()
-def evaluate_ba(phi, pi_ab, loader, device, tau=0.1):
+def evaluate_ba(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
     """
     Mean Angular Error (degrees ↓) for Behavior Anticipation — matches paper Table 3.
     Reports Gaze / Orientation / Trajectory at T=300ms / 500ms / 700ms.
+
+    max_batches caps how many val batches are consumed (None = full loader).
     """
     phi.eval()
     pi_ab.eval()
@@ -219,7 +285,9 @@ def evaluate_ba(phi, pi_ab, loader, device, tau=0.1):
     utilisation = torch.zeros(pi_ab.n_modalities)
     n_batches   = 0
 
-    for batch in loader:
+    for bi, batch in enumerate(loader):
+        if max_batches is not None and bi >= max_batches:
+            break
         B, T = batch["I_seq"].shape[:2]
 
         z_v_seq, z_a_seq, z_b_seq = [], [], []
@@ -375,6 +443,12 @@ def main():
                         help="AR only: bypass the keyframe policy and keep ALL frames, "
                              "measuring the pure-distillation ceiling of phi (the fair "
                              "comparison vs. the paper's 'distillation only' number).")
+    parser.add_argument("--frame_gating", choices=("compact", "mask"), default="compact",
+                        help="compact (default): run the visual encoder + fusion ONLY on "
+                             "the frames the policy keeps, so the reported GMACs/Energy "
+                             "are what actually produced the accuracy. mask: encode all T "
+                             "frames and down-weight dropped ones in the pool (the old "
+                             "behaviour; equivalent to compact only when TSM is off).")
     parser.add_argument("--fps", type=float, default=20.0,
                         help="Sensor sample rate (Hz) used for sensor-energy duration")
     args = parser.parse_args()
@@ -406,17 +480,29 @@ def main():
         behavior_dim=int(cfg.model.behavior_dim),
         behavior_T=int(cfg.model.behavior_T),
         visual_feat_dim=int(getattr(cfg.model, "visual_feat_dim", 0)) or None,
+        audio_feat_dim=int(getattr(cfg.model, "audio_feat_dim", 0)) or None,
+        tsm=bool(getattr(cfg.model, "tsm", False)),
+        tsm_fold_div=int(getattr(cfg.model, "tsm_fold_div", 8)),
+        vision_backbone=str(getattr(cfg.model, "vision_backbone", "custom")),
     ).to(device)
+
+    phi.ar_use_behavior = bool(getattr(cfg.model, "ar_use_behavior", True))
 
     pi_ar = PolicyNetAR(d_feat=d).to(device)
 
+    # use_recognizer_head=True ("fixed" mode, default): AR is classified by the
+    # separate TemporalKeyframeHead. False ("paper" mode, e.g. configs/paper.yaml):
+    # no recognizer — AR falls back to mask-pooled independent per-frame φ logits,
+    # matching the paper's literal design (see evaluate_ar docstring).
+    use_recognizer = bool(getattr(cfg.model, "use_recognizer_head", True))
     recognizer = TemporalKeyframeHead(
         d=d,
+        d_in=2 * d,   # AR token = concat(z_v, z_a): live modalities only, full width
         n_classes=int(cfg.model.n_classes_ar),
         n_classes_noun=n_noun,
         n_layers=int(getattr(cfg.model, "recog_layers", 2)),
         dropout=float(getattr(cfg.model, "dropout", 0.1)),
-    ).to(device)
+    ).to(device) if use_recognizer else None
 
     pi_ab = PolicyNetASL_BA(
         d_feat=d,
@@ -430,7 +516,11 @@ def main():
     if args.ckpt_pi_ar:
         load_checkpoint(args.ckpt_pi_ar, pi_ar, device=device, strict=False)
     if args.ckpt_recog:
-        load_checkpoint(args.ckpt_recog, recognizer, device=device, strict=False)
+        if recognizer is not None:
+            load_checkpoint(args.ckpt_recog, recognizer, device=device, strict=False)
+        else:
+            print("[evaluate] --ckpt_recog given but cfg.model.use_recognizer_head is "
+                  "false (paper mode has no recognizer) — ignoring.")
     if args.ckpt_pi_ab:
         load_checkpoint(args.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
@@ -461,7 +551,7 @@ def main():
             visual_feat_dim=int(getattr(cfg.model, "visual_feat_dim", 0)) or 2048,
         )
         res = evaluate_ar(phi, pi_ar, recognizer, epic_loader, device, tau=args.tau,
-                          no_policy=args.no_policy)
+                          no_policy=args.no_policy, frame_gating=args.frame_gating)
         print_ar_results(res)
         if args.efficiency:
             report_efficiency(phi, pi_ar, "ar", epic_loader, res, device, args.fps,

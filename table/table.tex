@@ -1,0 +1,174 @@
+\documentclass{article}
+% 必备宏包
+\usepackage{amsmath}    % \text 数学下标、公式
+\usepackage{graphicx}   % \resizebox
+\usepackage{tabu}       % tabu表格、\rowfont
+\usepackage[table]{xcolor} % 行颜色、HTML色 lightgray
+\usepackage{ulem}       % \uline 美观下划线
+\usepackage{multirow}   % \multirow 跨行单元格
+\usepackage{caption}    % \captionof 支持在figure内插表格标题
+
+% 自定义方法名称
+\newcommand{\EgoAdapt}{EgoAdapt}
+
+% 灰色弱化文字基线
+\newcommand{\demph}[1]{\textcolor{gray}{#1}}
+
+\begin{document}
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\begin{tabu}{l|cccc}
+\hline
+\textbf{Method} & \textbf{mAP}$\uparrow$ & \textbf{GMACs}$\downarrow$ & \textbf{Params (M)}$\downarrow$ & \textbf{Energy (J)}$\downarrow$ \\ \hline
+\rowfont{\color{lightgray}}
+MAVSL\textsubscript{\text{C+E}} \cite{jiang2022egocentric} & 86.32 & 6.852 & 16.13 & 0.698 \\
+
+\rowfont{\color{lightgray}}
+LocoNet \cite{wang2024loconet} & 71.83 & 3.364 & 34.30 & 1.104 \\
+
+\rowfont{\color{lightgray}}
+Sync-TalkNet \cite{wuerkaixi2022rethinking} & 65.86 & 3.788 & 32.91 & 0.985 \\
+
+\rowfont{\color{lightgray}}
+ASD-Trans \cite{asd-transformer} & 70.13 & 3.621 & 15.03 & 0.482 \\
+
+\rowfont{\color{lightgray}}
+LW-ASD  \cite{liao2023light} & 71.60 & 1.280 & 5.36 & 0.145 \\
+\hline
+
+ListenToLook \cite{listentolook} & 71.28 & 12.452 & 17.34 & 1.032\\
+AdaMML \cite{adamml} & 76.90 & 10.681 & 13.61 & 0.913 \\
+VS-VIO \cite{yang2022efficient} & 72.31 & 7.873 & 5.97 & 0.266\\
+\hline
+
+MUST   \cite{swl} & \textbf{89.88} & 0.642 & 2.17 & 0.029 \\ 
+\hline
+
+\EgoAdapt w/o TeMPLe & 78.59 & 0.077 & 0.36 & 0.003\\
+
+\rowcolor[HTML]{e7fae6}
+\textbf{\EgoAdapt} & \uline{89.74} & \textbf{0.070} & \textbf{0.39} & \textbf{0.003} \\ 
+\hline
+
+Replication & 87.38 & 0.086 & 0.48 & 0.003\\
+\hline
+\end{tabu}
+\vspace{-0.05cm}
+
+\caption{\textbf{Performance of active speaker localization on EasyCom.} We compare the mAPs (in \%) of various baselines in the visual field of view. Most of these tests use 4-channel audio. \EgoAdapt can dynamically choose optimal number of channels.}
+\label{asl_main}
+\vspace{-1em}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\resizebox{\columnwidth}{!}{
+\begin{tabu}{l|ccccc}
+\hline
+\multicolumn{1}{l|}{\textbf{Method}} & \begin{tabular}[c]{@{}c@{}}\textbf{Input} \\ \textbf{resolution} $\downarrow$ \end{tabular} & \textbf{Verb}$\uparrow$ & \textbf{Noun}$\uparrow$ & \textbf{Action}$\uparrow$ & \textbf{GMACs}$\downarrow$ \\ 
+\hline
+\rowfont{\color{lightgray}}
+MoViNet-A6 \cite{kondratyuk2021movinets} & 320 $\times$ 320 & 72.24 & 57.31 & 47.79 & 79.35 \\
+
+\rowfont{\color{lightgray}}
+TBN \cite{kazakos2019epic} & 224 $\times$ 224 & 66.03 & 47.24 & 36.72 & 75.73 \\
+
+\rowfont{\color{lightgray}}
+AdaFuse \cite{adafuse} & 224 $\times$ 224 & 65.52 & 55.75 & 50.16 & 95.84 \\
+
+\rowfont{\color{lightgray}}
+M\&M & 224 $\times$ 224 & 71.3 & 66.2 & 53.6 & 98.8 \\
+
+\rowfont{\color{lightgray}}
+LaViLa & 224 $\times$ 224 & 72.0 & 62.9 & 51.0 & 185 \\
+
+\rowfont{\color{lightgray}}
+Ego-only \cite{ego-only} & 224 $\times$ 224 & 73.33 & 59.48 & 52.59 & 507.39 \\
+\hline
+
+ListenToLook \cite{listentolook} & 224 $\times$ 224 & 61.27 & 52.52 & 39.85 & 380.46 \\
+AdaMML \cite{adamml} & 224 $\times$ 224 & 64.95 & 55.27 & 41.73 & 277.76 \\
+VS-VIO \cite{yang2022efficient} & 224 $\times$ 224 & 61.37 & 52.21 & 38.07 & 106.97 \\
+\hline
+
+TIM AV \cite{tim} & 224 $\times$ 224 & \textbf{77.19} & \textbf{67.22} & \textbf{57.57} & 26.62 \\
+\hline
+
+\EgoAdapt w/o TeMPLe & 224 $\times$ 224 & 68.34 & 59.02 & 50.88 & 5.79 \\
+
+\rowcolor[HTML]{e7fae6}
+\textbf{\EgoAdapt} & \textbf{224 $\times$ 224} & \uline{76.65} & \uline{66.83} & \uline{56.74} & \textbf{7.14} \\ 
+\hline
+
+Replication w/o TeMPLe & 224 $\times$ 224 & \textbf{65.33} & \textbf{55.22} & \textbf{41.79} & 5.97 \\
+
+Replication & 224 $\times$ 224 & \textbf{73.26} & \textbf{63.31} & \textbf{49.82} & 7.38 \\
+
+\hline
+\end{tabu}
+}
+\vspace{-0.05cm}
+\caption{Video action recognition comparison}
+\label{action_main}
+\end{table}
+
+% article单栏模板使用figure，双栏期刊可改回figure*
+\begin{figure}[!t]
+  \begin{minipage}[b]{0.68\linewidth}
+    \centering
+    \renewcommand{\arraystretch}{1.05}
+    \resizebox{\textwidth}{!}{
+    \begin{tabular}{l|c|c|c|c|c|c|c|c|c|c}
+    \hline
+    \multirow{2}{*}{\textbf{Method}} & \multicolumn{3}{|c|}{Gaze} & \multicolumn{3}{|c|}{Orientation} & \multicolumn{3}{|c|}{Trajectory} & \multirow{2}{*}{Energy (J) $\downarrow$}\\
+    \cline{2-10}
+    & $T_{300 \mathrm{~ms}}$ & $T_{500 \mathrm{~ms}}$  & $T_{700 \mathrm{~ms}}$  & $T_{300 \mathrm{~ms}}$  & $T_{500 \mathrm{~ms}}$  & $T_{700 \mathrm{~ms}}$  & $T_{300 \mathrm{~ms}}$  & $T_{500 \mathrm{~ms}}$  & $T_{700 \mathrm{~ms}}$ & \\
+     \hline
+    \demph{MultitaskGP \cite{gardner2018gpytorch}} & \demph{11.42}  & \demph{15.59} & \demph{18.40} & \demph{\underline{4.70}} & \demph{9.28} & \demph{12.27} & \demph{13.75} & \demph{17.86} & \demph{20.02} & \demph{0.056} \\
+    \demph{GazeMLE \cite{li2021eye}} & \demph{10.74}  & \demph{14.37} & \demph{18.14} & \demph{4.68} & \demph{9.11} & \demph{12.03} & \demph{14.33} & \demph{16.02} & \demph{18.64} & \demph{1.371}\\
+    \demph{GLC \cite{lai2022eye}} & \demph{10.21}  & \demph{14.66} & \demph{17.80} & \demph{4.76} & \demph{8.98} & \demph{11.70} & \demph{13.15} & \demph{15.39} & \demph{17.41} & \demph{0.972}\\
+    \hline
+    ListenToLook \cite{listentolook} & 13.68 & 17.24 & 19.02 & 5.47 & 8.92 & 11.36 & 13.54 & 15.11 & 17.02 & 0.512\\
+    AdaMML \cite{adamml} & 12.16 & 16.70  & 18.31 & 5.41  & 8.76 & 11.24 & 13.27 & 14.10  & 16.28 & 0.296\\
+    VS-VIO \cite{yang2022efficient} & 14.83 & 19.27 & 20.54 & 8.41 & 12.44 & 13.19 & 15.71 & 16.92 & 18.53 & 0.097\\
+    \hline
+    $\mathrm{MuST}_{\mathcal{AVB}} \cite{swl}$ & \underline{9.17} & \underline{12.15} & 14.75 & 4.78 & \textbf{7.36} & \textbf{9.90} & 9.96 & 12.38 & 13.95 & 0.029\\
+    \hline
+    \EgoAdapt w/o TeMPLe & 10.95  & 14.69 & 16.18 & 5.20 & 7.88 & 10.81 & 11.50 & 13.66 & 12.98 & 0.003\\
+    \rowcolor[HTML]{e7fae6}
+    \textbf{\EgoAdapt} & \textbf{8.53} & \textbf{11.93} & \textbf{14.58} & \textbf{4.61} & \underline{7.39} & \underline{9.91} & \textbf{9.58} & \textbf{11.97} & \textbf{13.36} & \textbf{0.003} \\
+    \hline
+    \end{tabular}
+    }
+    \vspace{-0.05cm}
+    \captionof{table}{\textbf{Comparison of behavior anticipation errors on the AEA Dataset.} The energy values (in J) are reported by aggregating over three time windows ($T_{300 \mathrm{~ms}}$, $T_{500 \mathrm{~ms}}$, and $T_{700 \mathrm{~ms}}$).}
+    \label{behaviour_aea_main}
+    \end{minipage}   
+    \hspace{0.01\textwidth}
+    \begin{minipage}[b]{0.31\linewidth}
+        \centering
+        \renewcommand{\arraystretch}{1.28}
+        \resizebox{\textwidth}{!}{
+        \begin{tabular}{cc|cc|cc}
+        \hline
+        \multirow{2}{*}{\textbf{$\lambda_{K}$}} & \multirow{2}{*}{\textbf{$\gamma$}} &
+        \multicolumn{2}{c|}{\textbf{AR}} & \multicolumn{2}{c}{\textbf{ASL}} \\
+        \cline{3-6}
+        & & \textbf{Acc.}$\uparrow$ & \textbf{GMACs}$\downarrow$
+        & \textbf{mAP}$\uparrow$ & \textbf{GMACs}$\downarrow$ \\ \hline    
+{}[0, 0, 0] & 0 & 56.99 & 13.68 & 89.77 & 0.391 \\
+[1, 1, 1] & 1 & 56.27 & 9.23 & 89.48 & 0.102 \\
+[1, 0.05, 0.03] & 1 & 56.83 & 7.67 & 89.76 & 0.092 \\ 
+        \rowcolor[HTML]{e7fae6}
+        \textbf{[1, 0.05, 0.03]} & \textbf{10} & \underline{56.74} & \textbf{7.14} & \underline{89.75} & \textbf{0.070} \\ \hline
+        \end{tabular}
+        }
+        \captionof{table}{\textbf{Ablation on modality usage on AR and ASL.} We compare the performance and efficiency across modality usage on \EgoAdapt. Values of $\lambda_{K}$ are in the format [Visual, Audio, Behavior].}
+        \label{modality usage results}
+      \end{minipage}
+\vspace{-1em}
+\end{figure}
+
+\end{document}

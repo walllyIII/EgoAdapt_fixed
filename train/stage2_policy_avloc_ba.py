@@ -21,6 +21,7 @@ def train_step_policy_avloc_ba(
     tau: float = 1.0,
     optimizer: torch.optim.Optimizer = None,
     device: str = "cpu",
+    paper_gate: bool = False,
 ) -> Dict[str, float]:
     """
     Stage-2 ASL/BA policy training step.
@@ -61,10 +62,11 @@ def train_step_policy_avloc_ba(
         y_orient = batch_seq["y_ba_orient"].to(device)
         y_traj   = batch_seq["y_ba_traj"].to(device)
         losses = ba_pi_loss(pi_out["ba_pred"], y_gaze, y_orient, y_traj,
-                            masks, lambdas, gamma=gamma_miscls)
+                            masks, lambdas, gamma=gamma_miscls, paper_gate=paper_gate)
     else:  # asl
         y      = batch_seq["y_asl"].to(device)
-        losses = pi_loss(pi_out["task_logits"], y, masks, lambdas, gamma=gamma_miscls)
+        losses = pi_loss(pi_out["task_logits"], y, masks, lambdas,
+                         gamma=gamma_miscls, paper_gate=paper_gate)
 
     losses["loss"].backward()
     optimizer.step()

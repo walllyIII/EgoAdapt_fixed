@@ -14,7 +14,9 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 
-from .encoders import VisionEncoder, VisionFeatEncoder, AudioEncoder, BehaviorEncoder
+from .encoders import (
+    VisionEncoder, VisionFeatEncoder, AudioEncoder, AudioFeatEncoder, BehaviorEncoder,
+)
 
 
 class AttentiveFusionHead(nn.Module):
@@ -58,16 +60,32 @@ class AttentiveFusionHead(nn.Module):
         self,
         z_v: torch.Tensor,
         z_a: torch.Tensor,
-        z_b: torch.Tensor,
+        z_b: Optional[torch.Tensor] = None,
     ):
         """
         Args:
-            z_v, z_a, z_b : (B, d) per-modality embeddings
+            z_v, z_a : (B, d) per-modality embeddings
+            z_b      : (B, d) behavior embedding, or None for tasks that HAVE no
+                       behavior modality (AR — paper §3.2 lists visual + audio only).
+                       Passing None stacks 2 tokens instead of 3.
+
+                       This matters: AR's dataloader feeds B = zeros, so z_b =
+                       BehaviorEncoder(0) is a LEARNED CONSTANT — identical for every
+                       sample, zero variance. Averaging it into z_phi as one of three
+                       tokens scales the informative part by 2/3 and adds a fixed
+                       offset, while the MHA layers spend attention on a token that
+                       carries no per-sample information. Excluding it is what the
+                       paper describes; including it was an artefact of feeding zeros
+                       through a shared encoder.
+
+                       No parameter shapes depend on the token count (MHA/LayerNorm/FC
+                       all act on the d axis), so this is checkpoint-compatible.
         Returns:
             z_phi  : (B, d)  joint embedding (mean of attended tokens)
             logits : (B, C)
         """
-        x = torch.stack([z_v, z_a, z_b], dim=1)   # (B, 3, d)
+        tokens = [z_v, z_a] if z_b is None else [z_v, z_a, z_b]
+        x = torch.stack(tokens, dim=1)            # (B, 2 or 3, d)
         for mha, norm in zip(self.mha_layers, self.norms):
             attn_out, _ = mha(x, x, x)
             x = norm(x + attn_out)                 # residual + LN
@@ -112,8 +130,19 @@ class TemporalKeyframeHead(nn.Module):
         n_layers: int = 2,
         fc_hidden: int = 512,
         dropout: float = 0.1,
+        d_in: Optional[int] = None,
     ):
         super().__init__()
+        # Per-frame AR token width fed in by φ. AR feeds the concatenation of the
+        # LIVE modalities (z_v ⊕ z_a, width 2·d) rather than the fused z_phi (width
+        # d): behavior is absent for AR, so z_phi was averaging in a dead constant
+        # token (z_b = encode(zeros)) that diluted the joint representation by ⅓ and
+        # capped the distilled student well under the teacher. Consuming the full-
+        # width live modalities and letting THIS head learn the AR-specific fusion
+        # removes that bottleneck. in_proj maps d_in → d so the transformer/heads
+        # keep the model width; d_in=None (== d) falls back to the old z_phi path.
+        d_in = d_in or d
+        self.in_proj = nn.Linear(d_in, d) if d_in != d else nn.Identity()
         enc_layer = nn.TransformerEncoderLayer(
             d_model=d,
             nhead=n_heads,
@@ -150,12 +179,14 @@ class TemporalKeyframeHead(nn.Module):
 
     def forward(
         self,
-        z_phi_seq: torch.Tensor,                 # (B, T, d) per-frame joint embeddings
+        token_seq: torch.Tensor,                 # (B, T, d_in) per-frame AR tokens (concat of live modalities)
         frame_mask: Optional[torch.Tensor] = None,  # (B, T) keep weights ∈ [0, 1], or None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Returns (verb_logits (B, C_verb), noun_logits (B, C_noun))."""
-        B, T, d = z_phi_seq.shape
-        x = z_phi_seq + self._positional_encoding(T, d, z_phi_seq.device, z_phi_seq.dtype)
+        B, T, _ = token_seq.shape
+        x = self.in_proj(token_seq)              # (B, T, d) — project live-modality token to model width
+        d = x.shape[-1]
+        x = x + self._positional_encoding(T, d, x.device, x.dtype)
 
         if frame_mask is None:
             # No policy → attend over and pool all T frames ("w/o TeMPLe" recognizer).
@@ -200,12 +231,39 @@ class CrossModalStudentPhi(nn.Module):
         dropout: float = 0.1,
         teacher_feat_dim: Optional[int] = None,
         visual_feat_dim: Optional[int] = None,
+        audio_feat_dim: Optional[int] = None,
+        tsm: bool = False,
+        tsm_fold_div: int = 8,
+        vision_backbone: str = "custom",
     ):
         super().__init__()
         # Raw-pixel vision encoder (used for tasks whose visual input is RGB frames,
         # e.g. BA/ASL on AEA/EasyCom). Always present so the shared student φ can
         # still encode raw frames.
-        self.vision_enc   = VisionEncoder(in_channels=3, d=d)
+        #
+        # tsm=True inserts a zero-parameter / zero-MAC Temporal Shift Module (Lin et
+        # al., ICCV 2019) into every FasterNet block, so the per-frame visual features
+        # become order-sensitive. Required for the paper-literal AR path, whose
+        # mask-pool of independent per-frame logits is otherwise permutation-invariant
+        # in t and therefore cannot separate EPIC's reversal verbs (open/close,
+        # put/take, …). Callers must then pass n_segment=T to forward(); with
+        # n_segment=None the shift is a no-op and behaviour is byte-identical to
+        # tsm=False, which keeps the single-frame ASL/BA paths unchanged.
+        #
+        # vision_backbone="custom" keeps this repo's FasterNet-inspired VisionEncoder.
+        # "fasternet_t0"/"t1"/"t2"/"s" build the OFFICIAL FasterNet instead, which is
+        # what makes ImageNet-pretrained initialisation possible — the custom encoder's
+        # geometry and key names match no released checkpoint, so weights cannot load
+        # into it. Both expose forward(x, n_segment) -> (B, d), so nothing downstream
+        # changes. See models/fasternet_backbone.py.
+        if vision_backbone and vision_backbone != "custom":
+            from .fasternet_backbone import FasterNetBackbone
+            self.vision_enc = FasterNetBackbone(
+                variant=vision_backbone, d=d, tsm=tsm, tsm_fold_div=tsm_fold_div,
+            )
+        else:
+            self.vision_enc = VisionEncoder(in_channels=3, d=d,
+                                            tsm=tsm, tsm_fold_div=tsm_fold_div)
         # Optional feature-based vision encoder. When ``visual_feat_dim`` is set, AR
         # (EPIC) feeds the student the SAME pre-extracted OmniVore/VideoMAE feature
         # the teacher uses (instead of raw pixels), so distillation can transfer the
@@ -216,6 +274,18 @@ class CrossModalStudentPhi(nn.Module):
             if visual_feat_dim else None
         )
         self.audio_enc    = AudioEncoder(in_channels=audio_channels, d=d)
+        # Optional feature-based audio encoder, mirroring vision_feat_enc. When
+        # ``audio_feat_dim`` is set (EPIC/AR: pooled AuditorySlowFast, D=2304), inputs
+        # whose last dim matches it are routed to an MLP instead of the Conv1d trunk —
+        # a pooled embedding's axis indexes channels, not time, so convolution imposes
+        # a locality prior that isn't there. forward() dispatches by last-dim size, so
+        # the shared φ still sends EasyCom/AEA's length-128 waveform strips to the
+        # Conv1d encoder.
+        self.audio_feat_dim = int(audio_feat_dim) if audio_feat_dim else None
+        self.audio_feat_enc = (
+            AudioFeatEncoder(feat_dim=self.audio_feat_dim, d=d, dropout=dropout)
+            if self.audio_feat_dim else None
+        )
         self.behavior_enc = BehaviorEncoder(in_dim=behavior_dim, T=behavior_T, d=d)
         self.fusion       = AttentiveFusionHead(
             d=d, n_classes=n_classes, n_classes_noun=n_classes_noun,
@@ -230,21 +300,76 @@ class CrossModalStudentPhi(nn.Module):
             nn.Linear(d, teacher_feat_dim) if teacher_feat_dim else None
         )
 
+    # ── Split encode steps ───────────────────────────────────────────────────
+    # forward() below runs all three encoders on the same set of frames. AR's
+    # keyframe policy needs them decoupled: audio "previews" EVERY frame (that is
+    # what drives the selection), while the visual encoder and the fusion head must
+    # run ONLY on the frames the policy keeps — otherwise the measured accuracy is
+    # produced with more computation than the reported GMACs/Energy pay for. These
+    # three methods let evaluate.py drive the encoders separately; forward() is
+    # unchanged and still used everywhere else.
+
+    def encode_audio(self, A: torch.Tensor) -> torch.Tensor:
+        """(B, C_a, T_a) → (B, d). Dispatches pooled-feature vs waveform input."""
+        if self.audio_feat_enc is not None and A.shape[-1] == self.audio_feat_dim:
+            return self.audio_feat_enc(A)
+        return self.audio_enc(A)
+
+    def encode_vision(self, I: torch.Tensor,
+                      n_segment: Optional[int] = None) -> torch.Tensor:
+        """(B, 3, H, W) raw frames or (B, 1, D)/(B, D) features → (B, d)."""
+        if I.dim() == 4 or self.vision_feat_enc is None:
+            return self.vision_enc(I, n_segment=n_segment)
+        return self.vision_feat_enc(I)
+
+    def encode_behavior(self, B: torch.Tensor) -> torch.Tensor:
+        """(B, T_b, D_b) → (B, d)."""
+        return self.behavior_enc(B)
+
+    def fuse(self, z_v: torch.Tensor, z_a: torch.Tensor,
+             z_b: Optional[torch.Tensor] = None) -> dict:
+        """Run the fusion head on already-encoded modality tokens.
+
+        ``z_b=None`` fuses [z_v, z_a] only — see AttentiveFusionHead.forward.
+        Returns the same keys forward() does, minus the encoder outputs the caller
+        already holds.
+        """
+        z_phi, logits, logits_noun = self.fusion(z_v, z_a, z_b)
+        out = {
+            "z_phi": z_phi, "logits": logits, "logits_noun": logits_noun,
+            "z_ar": torch.cat([z_v, z_a], dim=-1),
+        }
+        if self.align_proj is not None:
+            out["z_align"] = self.align_proj(z_phi)
+        return out
+
     def forward(
         self,
         I: torch.Tensor,   # (B, 3, H, W)
         A: torch.Tensor,   # (B, C_a, T_a)
         B: torch.Tensor,   # (B, T_b, D_b)
+        n_segment: Optional[int] = None,   # T, when the batch is a flattened (B*T) clip
+        use_behavior: bool = True,         # False for AR, which has no behavior modality
     ) -> dict:
         # Dispatch vision by input rank: 4-D (B,3,H,W) raw frames → pixel encoder;
         # 3-D (B,1,D) or 2-D (B,D) pre-extracted features → feature encoder.
+        # n_segment is only consumed by the pixel encoder's TSM (no-op when tsm=False).
         if I.dim() == 4 or self.vision_feat_enc is None:
-            z_v = self.vision_enc(I)
+            z_v = self.vision_enc(I, n_segment=n_segment)
         else:
             z_v = self.vision_feat_enc(I)
-        z_a = self.audio_enc(A)
+        # Dispatch audio by last-dim size: a pooled feature embedding goes to the MLP
+        # encoder, a waveform/spectrogram strip to the Conv1d encoder.
+        if self.audio_feat_enc is not None and A.shape[-1] == self.audio_feat_dim:
+            z_a = self.audio_feat_enc(A)
+        else:
+            z_a = self.audio_enc(A)
+        # AR (use_behavior=False): skip the behavior encoder entirely — its input is
+        # all-zeros there, so it only produces a per-sample-constant token. z_b is
+        # still emitted (as that constant) so callers reading out["z_b"] keep working;
+        # it just no longer enters the fusion.
         z_b = self.behavior_enc(B)
-        z_phi, logits, logits_noun = self.fusion(z_v, z_a, z_b)
+        z_phi, logits, logits_noun = self.fusion(z_v, z_a, z_b if use_behavior else None)
         out = {
             "z_phi":       z_phi,
             "logits":      logits,       # verb logits
@@ -252,6 +377,11 @@ class CrossModalStudentPhi(nn.Module):
             "z_v":         z_v,
             "z_a":         z_a,
             "z_b":         z_b,
+            # AR recognizer token: the LIVE modalities only (vision ⊕ audio), at full
+            # width 2·d. AR has no behavior modality, so this drops the dead z_b that
+            # z_phi averages in, and hands the temporal recognizer twice the signal to
+            # learn its own AR fusion. See TemporalKeyframeHead for why this matters.
+            "z_ar":        torch.cat([z_v, z_a], dim=-1),   # (B, 2d)
         }
         if self.align_proj is not None:
             out["z_align"] = self.align_proj(z_phi)   # (B, teacher_feat_dim)

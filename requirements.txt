@@ -10,7 +10,13 @@ pandas
 h5py
 soundfile          # data/add_videos_to_hdf5.py, build_epic_audio_hdf5.py
 
-# ── Config / utilities ────────────────────────────────────────────────────
+# ── Optional: ImageNet-pretrained FasterNet vision backbone ───────────────
+# Only needed when model.vision_backbone is fasternet_*. The upstream FasterNet
+# source imports DropPath / to_2tuple / trunc_normal_ from timm. Upstream pins
+# timm==0.6.5; timm 1.x also works (deprecation warnings only). Install with
+# --no-deps so it cannot pull a different torch build:
+#   pip install timm --no-deps
+# timm
 PyYAML             # utils/config.py
 tqdm               # data/build_epic_audio_hdf5.py, make_npyfiles_mmap.py
 
@@ -18,3 +24,4 @@ tqdm               # data/build_epic_audio_hdf5.py, make_npyfiles_mmap.py
 black
 isort
 pytest
+timm

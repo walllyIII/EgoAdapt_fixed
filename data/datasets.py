@@ -21,6 +21,7 @@ Dependencies for real datasets:
 
 import os
 import json
+import math
 import random
 import re
 import numpy as np
@@ -117,6 +118,7 @@ class EPICKitchensDataset(Dataset):
         feat_stride: int = 12,
         audio_root: Optional[str] = None,
         student_visual_feats: bool = False,
+        train: bool = False,
     ):
         if not _HAVE_PD:
             raise ImportError("pandas is required: pip install pandas")
@@ -139,6 +141,10 @@ class EPICKitchensDataset(Dataset):
         # transfer the strong visual teacher instead of capping the student at the
         # tiny-CNN-on-one-frame ceiling. Requires visual_feat_dir.
         self.student_visual_feats = student_visual_feats
+        # Training split → stochastic spatial augmentation in _load_frame and
+        # stochastic TSN segment sampling in SequenceDatasetWrapper. Val/test →
+        # deterministic resize + centre crop and chunk-centre frame positions.
+        self.train = train
 
         # Cache for .npy feature arrays (video_id → np.ndarray) to avoid re-loading
         self._feat_cache_v: dict = {}
@@ -240,7 +246,8 @@ class EPICKitchensDataset(Dataset):
     # TIM paper uses 50 features per 30-second window; must match TIMTeacher._MAX_TIM_FEATS.
     _MAX_TIM_FEATS: int = 50
 
-    def __getitem__(self, idx: int, frame_frac: Optional[float] = None) -> dict:
+    def __getitem__(self, idx: int, frame_frac: Optional[float] = None,
+                    aug: Optional[dict] = None) -> dict:
         frames_dir, pid, video_id, start_frame, end_frame, label, noun = self.samples[idx]
         if frame_frac is None:
             # Stage-1 single-frame use: one random frame from the segment.
@@ -255,7 +262,7 @@ class EPICKitchensDataset(Dataset):
 
         # Raw RGB frame for the student, unless the student consumes pre-extracted
         # visual features (set below from the teacher's OmniVore window).
-        I      = None if self.student_visual_feats else self._load_frame(frame_path)
+        I      = None if self.student_visual_feats else self._load_frame(frame_path, aug)
         B      = torch.zeros(self.behavior_T, 3)              # paper: AR has no behavior modality → z_b absent by design
         y_verb = torch.tensor(label, dtype=torch.long)
         y_noun = torch.tensor(noun,  dtype=torch.long)
@@ -398,15 +405,78 @@ class EPICKitchensDataset(Dataset):
         )
         return v_feats, a_feats, feat_times, feat_mask, win_start, a_mask, a_win_start
 
-    def _load_frame(self, path: str) -> torch.Tensor:
+    # Ratio of resize-short-side to crop size for the deterministic eval transform
+    # (256/224 — the standard ImageNet / TSN evaluation geometry).
+    _EVAL_RESIZE_RATIO = 256.0 / 224.0
+
+    @staticmethod
+    def sample_aug() -> dict:
+        """Draw ONE set of spatial-augmentation parameters, in normalised units.
+
+        The parameters are resolution-independent so the SAME draw can be applied to
+        every frame of a clip regardless of source size. Clip-consistent augmentation
+        is essential here: an independent random crop per frame would inject spurious
+        camera motion that TSM's temporal shift would then try to model (TSN/TSM both
+        apply one spatial transform per clip, not per frame).
+
+        Geometry follows Inception-style RandomResizedCrop (Szegedy et al., CVPR 2015)
+        with the scale range used by TSN/TSM on trimmed action segments.
+        """
+        return {
+            "area":  random.uniform(0.5, 1.0),          # fraction of source area kept
+            "ratio": math.exp(random.uniform(math.log(3 / 4), math.log(4 / 3))),
+            "u":     random.random(),                    # crop x offset ∈ [0, 1]
+            "v":     random.random(),                    # crop y offset ∈ [0, 1]
+            "flip":  random.random() < 0.5,
+        }
+
+    def _transform(self, rgb: np.ndarray, aug: Optional[dict]) -> np.ndarray:
+        """Crop/resize/flip an HxWx3 uint8 RGB array to (img_size, img_size, 3).
+
+        ``aug`` given  → random-resized-crop + optional horizontal flip (training).
+        ``aug`` None   → resize short side to 256/224·img_size, then centre crop
+                         (deterministic evaluation transform).
+
+        Both paths preserve aspect ratio. The previous implementation squashed the
+        native 456×256 EPIC frame into a square, distorting every object.
+        """
+        H, W = rgb.shape[:2]
+        S = self.img_size
+
+        if aug is not None:
+            target_area = aug["area"] * H * W
+            cw = int(round(math.sqrt(target_area * aug["ratio"])))
+            ch = int(round(math.sqrt(target_area / aug["ratio"])))
+            cw, ch = max(1, min(cw, W)), max(1, min(ch, H))
+            x0 = int(aug["u"] * (W - cw))
+            y0 = int(aug["v"] * (H - ch))
+            out = cv2.resize(rgb[y0:y0 + ch, x0:x0 + cw], (S, S),
+                             interpolation=cv2.INTER_LINEAR)
+            if aug["flip"]:
+                out = out[:, ::-1]
+            return np.ascontiguousarray(out)
+
+        short = int(round(S * self._EVAL_RESIZE_RATIO))
+        scale = short / min(H, W)
+        rw, rh = max(S, int(round(W * scale))), max(S, int(round(H * scale)))
+        resized = cv2.resize(rgb, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        y0, x0 = (rh - S) // 2, (rw - S) // 2
+        return np.ascontiguousarray(resized[y0:y0 + S, x0:x0 + S])
+
+    def _load_frame(self, path: str, aug: Optional[dict] = None) -> torch.Tensor:
+        """Load one RGB frame. ``aug`` carries clip-consistent augmentation params.
+
+        On the training split a missing ``aug`` is drawn per-frame (the Stage-1
+        single-frame path, where there is no clip to stay consistent with).
+        """
         if os.path.isfile(path):
             frame = cv2.imread(path)
             if frame is not None:
-                frame = cv2.resize(
-                    cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
-                    (self.img_size, self.img_size),
-                )
-                arr = frame.astype(np.float32) / 255.0
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                if self.train and aug is None:
+                    aug = self.sample_aug()
+                arr = self._transform(rgb, aug if self.train else None)
+                arr = arr.astype(np.float32) / 255.0
                 arr = (arr - self._MEAN) / self._STD
                 return torch.from_numpy(arr).permute(2, 0, 1)
         return torch.zeros(3, self.img_size, self.img_size)
@@ -605,9 +675,12 @@ class SequenceDatasetWrapper(Dataset):
     Stage-1 (single-frame loader) was unaffected, which is why stage1_final >> stage3.
     """
 
-    def __init__(self, base_dataset: Dataset, T: int = 8):
-        self.base = base_dataset
-        self.T    = T
+    def __init__(self, base_dataset: Dataset, T: int = 8, train: bool = False):
+        self.base  = base_dataset
+        self.T     = T
+        # Training → TSN stochastic segment sampling + one shared augmentation draw
+        # per clip. Eval → chunk centres, deterministic transform.
+        self.train = train
 
     def __len__(self):
         # One sequence per action segment (each segment is sampled T times below).
@@ -624,8 +697,23 @@ class SequenceDatasetWrapper(Dataset):
         # positional sampling) keep the plain random draws — order is irrelevant
         # for random tensors.
         if isinstance(self.base, EPICKitchensDataset):
-            fracs  = [t / (self.T - 1) for t in range(self.T)] if self.T > 1 else [0.5]
-            frames = [self.base.__getitem__(idx, frame_frac=f) for f in fracs]
+            # TSN sparse segment sampling (Wang et al., ECCV 2016): split the segment
+            # into T equal chunks and take ONE frame from each. Training draws a random
+            # position inside its chunk — this is the standard temporal augmentation for
+            # trimmed action segments and it gives φ a different view of the same
+            # segment every epoch, which the previous fixed grid (t/(T-1), identical
+            # every epoch) did not. Evaluation takes the chunk centre, so the val score
+            # is deterministic.
+            if self.T > 1:
+                offs  = ([random.random() for _ in range(self.T)] if self.train
+                         else [0.5] * self.T)
+                fracs = [(t + o) / self.T for t, o in enumerate(offs)]
+            else:
+                fracs = [0.5]
+            # ONE augmentation draw shared by all T frames — see EPICKitchensDataset
+            # .sample_aug for why per-frame draws would corrupt the temporal signal.
+            aug    = EPICKitchensDataset.sample_aug() if self.train else None
+            frames = [self.base.__getitem__(idx, frame_frac=f, aug=aug) for f in fracs]
         else:
             frames = [self.base[idx] for _ in range(self.T)]
         I_seq  = torch.stack([f["I"] for f in frames])   # (T, 3, H, W)
@@ -1443,6 +1531,7 @@ def build_epic_loader(
                 feat_stride=feat_stride,
                 audio_root=epic_audio_root,
                 student_visual_feats=student_visual_feats,
+                train=(split == "train"),
             )
             print(f"[EPIC] {split}: {len(ds)} samples")
         except Exception as e:
@@ -1504,6 +1593,7 @@ def build_epic_seq_loader(
                 feat_stride=feat_stride,
                 audio_root=epic_audio_root,
                 student_visual_feats=student_visual_feats,
+                train=(split == "train"),
             )
             print(f"[EPIC seq] {split}: {len(base)} segments")
         except Exception as e:
@@ -1519,7 +1609,7 @@ def build_epic_seq_loader(
             img_size=img_size, audio_T=audio_T, behavior_T=behavior_T,
             student_visual_feats=student_visual_feats, visual_feat_dim=visual_feat_dim,
         )
-    ds = SequenceDatasetWrapper(base, T=T)
+    ds = SequenceDatasetWrapper(base, T=T, train=(split == "train"))
     sampler = _dist_sampler(ds, split, distributed)
     return DataLoader(ds, batch_size=batch_size,
                       shuffle=(sampler is None and split == "train"), sampler=sampler,

@@ -1,0 +1,142 @@
+# configs/default.yaml
+# Master configuration for EgoAdapt training.
+# Override individual keys with: python train_all.py --cfg configs/default.yaml key=value
+
+# ── Model ──────────────────────────────────────────────────────────────────
+model:
+  d: 512                  # feature dimension (use 64 for quick debug runs)
+                          # 512 (was 256): halves the OmniVore 2048→d compression that
+                          # capped the distilled AR student (train==val≈65 vs 77 teacher
+                          # = pure underfitting). This is the accuracy knob; dial back to
+                          # 384/256 if the efficiency budget matters more than AR top-1.
+  n_classes_ar:   97      # EPIC-KITCHENS verb classes
+  n_classes_noun: 300     # EPIC-KITCHENS noun classes
+  n_classes_asl:  2       # EasyCom ASL classes
+  n_classes_ba:   20      # AEA BA classes
+  audio_channels: 1
+  behavior_dim:   3
+  behavior_T:     16
+  dropout:        0.1
+  visual_feat_dim: 2048   # AR student vision: consume pre-extracted OmniVore/VideoMAE
+                          # features (same source as the teacher) instead of raw pixels,
+                          # so distillation can transfer the strong visual teacher. Set 0
+                          # to revert to the raw-pixel FasterNet student. Must match the
+                          # teacher visual .npy width (epic_visual_feat_dir).
+  use_recognizer_head: true  # AR recognition mode. true ("fixed", default — this repo's
+                          # non-paper fix, see models/fusion.py TemporalKeyframeHead
+                          # docstring): a separate temporal-attention head classifies the
+                          # KEPT keyframes jointly, so policy selection genuinely changes
+                          # the prediction. false ("paper" mode, see configs/paper.yaml):
+                          # no recognizer — reproduces the paper's literal §3.2 design
+                          # (mask-pooled INDEPENDENT per-frame phi logits), including its
+                          # known property that keyframe selection barely moves the argmax.
+
+# ── Loss weights ───────────────────────────────────────────────────────────
+# Student CFD loss (paper Eq. 4):  L_phi = alpha*L_KD + (1-alpha)*L_GT(CE) + beta*L1
+# All values below are the paper's REPORTED optima (verified against arXiv 2506.21080v1):
+#   alpha=0.90, beta=0.85           — Supp. "CFD Loss Ablations" (best row of the table)
+#   gamma=10, lambdas=[1,0.05,0.03] — Table 4 / "modality usage" ablation (best row)
+#   eta1=0.95, eta2=1.2             — Supp. "Model Components Ablations" (best row)
+#   T (KD temperature)=1.0          — Supp. "Hyper-parameters" (EPIC tau=1.0; EasyCom tau=10.0)
+# Efficiency cost is squared, C_k=(|U_k|_0/C)^2 (paper Eq. 10) — see losses/distillation.py.
+loss:
+  alpha:       0.90       # KD vs CE balance (paper Supp. CFD-loss ablation)
+  beta:        0.85       # L1 feature-alignment weight (paper Supp. CFD-loss ablation)
+  T:           4.0        # KD temperature. Raised 1.0→4.0: with a strong 77%-verb TIM
+                          # teacher, T=1 softmax is near one-hot so the student only
+                          # copied the argmax and lost the teacher's inter-class "dark
+                          # knowledge" — the whole point of KD. T=4 softens the target so
+                          # that structure transfers. Revert to 1.0 to match the paper.
+  gamma_miscls: 10.0      # accuracy-efficiency trade-off (paper Table 4)
+  lambdas: [1, 0.05, 0.03]  # ASL/BA per-modality costs [Visual, Audio, Behavior] (paper Table 4)
+  lambda_frame: 1.0       # AR keyframe-budget weight = visual cost lambda_visual=1 (paper Table 4)
+  eta1:        0.95       # L_pi weight in joint loss (paper Supp. eta ablation)
+  eta2:        1.2        # L_phi weight in joint loss (paper Supp. eta ablation)
+  paper_efficiency_gate: false  # Policy efficiency-cost formula. false (default, "fixed"
+                          # mode): smooth relaxation L_pi = gamma*CE + sum(lambda_k *
+                          # frac_kept_k^2), unconditional. true ("paper" mode, see
+                          # configs/paper.yaml): literal Eq. 9 — L_pi = CE + sum(lambda_k *
+                          # C_k), where C_k is the squared keep-fraction ONLY on samples
+                          # the model currently predicts correctly, else a flat cost
+                          # `gamma_miscls` (see losses/distillation.py). No effect on BA
+                          # (continuous regression — the correctness gate is undefined).
+
+# ── Gumbel-Softmax temperature annealing ───────────────────────────────────
+tau:
+  start:    1.0
+  end:      0.1
+  schedule: cosine        # linear | cosine | exponential
+
+# ── Training ───────────────────────────────────────────────────────────────
+train:
+  device:        cuda       # cpu | cuda | cuda:0
+  seed:          42
+
+  stage1:
+    epochs:      100       # paper trains 150 total; split ~100/30/20 across stages
+    batch_size:  64
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage2:
+    epochs:      30
+    batch_size:  32
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage3:
+    epochs:      20
+    batch_size:  32
+    lr_phi:      1.0e-4
+    lr_pi:       2.0e-4
+    weight_decay: 1.0e-2
+
+# ── Data ───────────────────────────────────────────────────────────────────
+data:
+  sequence_T:    8         # frames per sequence (Stage 2/3)
+  img_size:      224
+  audio_T:       128
+  # Real dataset roots (set to null to fall back to random stubs)
+  epic_root:     /share/home/u25172/Data/EPIC/EPIC-KITCHENS                      # EPIC-KITCHENS rgb_frames root
+  epic_annot_dir: /share/home/u25172/Data/EPIC/annotations                       # dir containing EPIC/ folder with PKL files
+  easycom_root:  /share/home/u25172/Data/EasyComDataset                                                              # set to null to skip ASL (EasyCom)
+  aea_root:      /share/home/u25172/Data/AEA_Data               # AEA for BA
+  # TIM pre-extracted features (set to null to fall back to zero-padded features)
+  # Run external/TIM/feature_extractors/omnivore + videomae, then merge_features.py
+  # IMPORTANT: these must point at the REAL extracted TIM features or knowledge
+  # distillation degrades to KD-on-noise. Verify both dirs exist before training
+  # (the dataset prints a loud warning if they don't).
+  epic_visual_feat_dir: /share/home/u25172/EPIC/epic_visual_features           # merged OmniVore+VideoMAE .npy per video, D=2048 (TEACHER input)
+  # AuditorySlowFast .npy per video, D=2304. Feeds the TEACHER, AND (by default)
+  # is pooled to feed the STUDENT's audio token z_a — so setting this also
+  # activates the student's audio modality (paper: AR student uses audio).
+  epic_audio_feat_dir:  /share/home/u25172/EPIC/epic_audio_features
+  # OPTIONAL raw-audio override for the student. Only needed if you have source
+  # video and want the student to encode raw waveform instead of the .npy above.
+  # Layout: {epic_audio_root}/{participant}/{video_id}.wav (24 kHz mono) via
+  # data/extract_epic_audio.py. Leave null to use the AuditorySlowFast .npy.
+  epic_audio_root:      null
+  epic_feat_stride: 12         # EPIC-KITCHENS 60fps, features extracted at 5fps → stride=12 frames
+  num_workers: 8               # DataLoader workers; set to 0 only on Windows (deadlock)
+
+# ── Checkpointing ──────────────────────────────────────────────────────────
+ckpt:
+  dir:          checkpoints/
+  save_every:   5          # epochs
+  resume:       null       # path to checkpoint to resume from
+
+# ── Logging ────────────────────────────────────────────────────────────────
+log:
+  print_every:  10         # steps
+
+# ── In-training evaluation ───────────────────────────────────────────────────
+# train_all.py evaluates on the val split every `every_epochs` epochs AND at the
+# end of each stage, reusing evaluate.py's metrics (same code path — no drift).
+# Results print + append to eval_log.csv; the best AR action-top1 checkpoint is
+# saved as stageN_best.pt. Override from the CLI, e.g. eval.every_epochs=10.
+eval:
+  enabled:       true
+  every_epochs:  5          # run eval every N epochs (per stage)
+  max_batches:   50         # cap val batches per eval for speed (null = full val set)
+  batch_size:    4
+  tau:           null       # null → use tau.end (matches evaluate.py inference temp)

@@ -6,12 +6,19 @@ VisionEncoder follows the FasterNet architecture (Chen et al., FasterNet, CVPR 2
   - 4 hierarchical stages with embedding / merging layers
   - Each stage uses FasterNetBlock: PConv(3×3) → PWConv(expand) → BN → ReLU → PWConv(contract) + shortcut
   - PConv (Partial Convolution) applies depthwise conv to 1/4 of channels; rest bypasses
+  - Optional TSM (Lin et al., ICCV 2019) inside each block's residual branch, which
+    makes the per-frame features temporally aware at zero parameter / zero FLOP cost.
+    See models/temporal_shift.py for why the AR path needs it.
 AudioEncoder and BehaviorEncoder are lightweight 1-D encoders unchanged from baseline.
 """
+
+from typing import Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from .temporal_shift import TemporalShift, set_n_segment
 
 
 # ─────────────────────────────────────────────
@@ -41,20 +48,27 @@ class PartialConv2d(nn.Module):
 
 class FasterNetBlock(nn.Module):
     """
-    FasterNet block:  PConv(3×3) → PWConv(1×1, expand) → BN → ReLU
+    FasterNet block:  [TSM] → PConv(3×3) → PWConv(1×1, expand) → BN → ReLU
                       → PWConv(1×1, contract) + shortcut connection.
+
+    When ``tsm=True`` a TemporalShift is placed at the head of the RESIDUAL branch
+    (TSM paper §4.1 "residual shift"): the identity path still carries the intact
+    per-frame spatial features, while the residual branch mixes a 1/fold_div slice of
+    channels with the neighbouring frames. Adds no parameters and no MACs.
     """
 
-    def __init__(self, channels: int, expand: int = 4):
+    def __init__(self, channels: int, expand: int = 4,
+                 tsm: bool = False, tsm_fold_div: int = 8):
         super().__init__()
         expanded = channels * expand
+        self.shift  = TemporalShift(fold_div=tsm_fold_div) if tsm else nn.Identity()
         self.pconv  = PartialConv2d(channels, kernel_size=3, padding=1)
         self.pw_exp = nn.Conv2d(channels, expanded, 1, bias=False)
         self.bn     = nn.BatchNorm2d(expanded)
         self.pw_prj = nn.Conv2d(expanded, channels, 1, bias=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.pw_prj(F.relu(self.bn(self.pw_exp(self.pconv(x))), inplace=True))
+        h = self.pw_prj(F.relu(self.bn(self.pw_exp(self.pconv(self.shift(x)))), inplace=True))
         return x + h
 
 
@@ -74,37 +88,48 @@ class VisionEncoder(nn.Module):
       Stage2 : merge(2×2, s=2) → 14×14, C=128 ; 2 FasterNet blocks
       Stage3 : merge(2×2, s=2) → 7×7,   C=256 ; 1 FasterNet block
       Pool + project → d
+
+    ``tsm=True`` inserts a zero-cost TemporalShift into every FasterNetBlock. The
+    encoder is then no longer a pure per-frame function: ``forward`` must be given
+    ``n_segment=T`` and a batch laid out as (B*T, C, H, W), time-major within each
+    clip. ``n_segment=None`` (the default) disables the shift, so the SAME module
+    still works for the genuinely single-frame ASL / BA paths.
     """
 
-    def __init__(self, in_channels: int = 3, d: int = 256):
+    def __init__(self, in_channels: int = 3, d: int = 256,
+                 tsm: bool = False, tsm_fold_div: int = 8):
         super().__init__()
+        self.tsm = tsm
+        blk = lambda c: FasterNetBlock(c, tsm=tsm, tsm_fold_div=tsm_fold_div)  # noqa: E731
         self.embed = nn.Sequential(
             nn.Conv2d(in_channels, 32, kernel_size=4, stride=4, bias=False),
             nn.BatchNorm2d(32),
             nn.ReLU(inplace=True),
-            FasterNetBlock(32),
+            blk(32),
         )
         self.stage1 = nn.Sequential(
             nn.Conv2d(32, 64, kernel_size=2, stride=2, bias=False),
             nn.BatchNorm2d(64),
-            FasterNetBlock(64),
-            FasterNetBlock(64),
+            blk(64),
+            blk(64),
         )
         self.stage2 = nn.Sequential(
             nn.Conv2d(64, 128, kernel_size=2, stride=2, bias=False),
             nn.BatchNorm2d(128),
-            FasterNetBlock(128),
-            FasterNetBlock(128),
+            blk(128),
+            blk(128),
         )
         self.stage3 = nn.Sequential(
             nn.Conv2d(128, 256, kernel_size=2, stride=2, bias=False),
             nn.BatchNorm2d(256),
-            FasterNetBlock(256),
+            blk(256),
         )
         self.pool = nn.AdaptiveAvgPool2d(1)
         self.proj = nn.Linear(256, d)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, n_segment: Optional[int] = None) -> torch.Tensor:
+        if self.tsm:
+            set_n_segment(self, n_segment)
         x = self.embed(x)
         x = self.stage1(x)
         x = self.stage2(x)
@@ -178,6 +203,53 @@ class AudioEncoder(nn.Module):
         feat = self.net(x)        # (B, 128, 8)
         feat = feat.flatten(1)   # (B, 1024)
         return self.proj(feat)   # (B, d)
+
+
+# ─────────────────────────────────────────────
+# Audio Feature Encoder  (pre-extracted AuditorySlowFast features)
+# ─────────────────────────────────────────────
+
+class AudioFeatEncoder(nn.Module):
+    """
+    Encodes a PRE-EXTRACTED audio embedding (AuditorySlowFast, D_feat=2304) into the
+    student's d-dim modality token. Audio counterpart of ``VisionFeatEncoder``.
+
+    Why this is not AudioEncoder. ``AudioEncoder`` is a stack of Conv1d layers, which
+    is the right inductive bias for a genuinely temporal signal (EasyCom / AEA feed it
+    a length-128 waveform strip). But on EPIC the AR student is handed a *pooled*
+    AuditorySlowFast embedding: a (1, 2304) vector whose axis indexes FEATURE
+    CHANNELS, not time. Convolving along it imposes a locality prior that does not
+    exist — dimension 100 and 101 of a pooled embedding are unrelated — and the
+    following AdaptiveAvgPool1d(8) then averages arbitrary channel groups together.
+    An MLP is the correct (and standard) encoder for a pooled embedding, exactly as
+    VisionFeatEncoder already does on the visual side.
+
+    This matters most in "paper" mode: there the visual branch is a from-scratch
+    FasterNet on raw pixels, so audio carries a disproportionate share of the AR
+    signal and must not be crippled by the wrong encoder.
+
+    A LayerNorm on the input keeps the widely-varying feature scales of a frozen
+    backbone's activations from dominating the first linear layer.
+
+    Input : (B, 1, D_feat) or (B, D_feat)
+    Output: (B, d)
+    """
+
+    def __init__(self, feat_dim: int = 2304, d: int = 256, dropout: float = 0.1):
+        super().__init__()
+        self.feat_dim = feat_dim
+        self.norm = nn.LayerNorm(feat_dim)
+        self.net = nn.Sequential(
+            nn.Linear(feat_dim, 2 * d),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() == 3:          # (B, 1, D_feat) → (B, D_feat)
+            x = x.reshape(x.shape[0], -1)
+        return self.net(self.norm(x))   # (B, d)
 
 
 # ─────────────────────────────────────────────

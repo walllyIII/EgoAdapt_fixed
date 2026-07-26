@@ -331,14 +331,28 @@ def measure_efficiency(
     vis_enc = (phi.vision_feat_enc
                if (I0.dim() == 3 and getattr(phi, "vision_feat_enc", None) is not None)
                else phi.vision_enc)
+    # Audio: the same dispatch φ.forward uses — a pooled AuditorySlowFast embedding
+    # goes to the MLP encoder, a waveform strip to the Conv1d stack. Counting the
+    # wrong one misreports the audio column (they differ by ~an order of magnitude).
+    aud_enc = (phi.audio_feat_enc
+               if (getattr(phi, "audio_feat_enc", None) is not None
+                   and A0.shape[-1] == phi.audio_feat_dim)
+               else phi.audio_enc)
+
+    # AR has no behavior modality when ar_use_behavior is off: the fusion head takes
+    # 2 tokens, and behavior_enc is never called. Measure the fusion in exactly that
+    # configuration, otherwise the MAC count bills a token the model does not use.
+    ar_no_behavior = (task == "ar" and not bool(getattr(phi, "ar_use_behavior", True)))
+
     z_v = vis_enc(I0)
-    z_a = phi.audio_enc(A0)
+    z_a = aud_enc(A0)
     z_b = phi.behavior_enc(B0)
 
     mac_v = count_macs(vis_enc, I0)
-    mac_a = count_macs(phi.audio_enc, A0)
-    mac_b = count_macs(phi.behavior_enc, B0)
-    mac_fuse = count_macs(phi.fusion, z_v, z_a, z_b)
+    mac_a = count_macs(aud_enc, A0)
+    mac_b = 0 if ar_no_behavior else count_macs(phi.behavior_enc, B0)
+    mac_fuse = (count_macs(phi.fusion, z_v, z_a) if ar_no_behavior
+                else count_macs(phi.fusion, z_v, z_a, z_b))
 
     # ── Policy network MACs over the full T-length sequence ──────────────────
     mac_recog = 0
@@ -346,18 +360,29 @@ def measure_efficiency(
     if task == "ar":
         # AR policy is audio-driven (audio previewing): it consumes the per-frame
         # audio feature z_a, not the fused z_phi.
-        outs_ar = [phi(I_seq[:, t], A_seq[:, t], B_seq[:, t]) for t in range(T)]
-        z_audio = torch.stack([o["z_a"] for o in outs_ar], dim=1)
+        # Audio previewing: the policy consumes only z_a, so build it with the audio
+        # encoder alone. (The old per-frame phi(...) loop also ran the visual encoder
+        # T times purely to reach z_a — pointless here, and with TSM a per-frame loop
+        # produces different features than the batched call the model actually uses.)
+        z_audio = aud_enc(
+            A_seq.reshape(Bsz * T, *A_seq.shape[2:])
+        ).reshape(Bsz, T, -1)
         mac_pi = count_macs(pi, z_audio, seq_len=T)
         act_pi = measure_activation_bytes(pi, z_audio)
         # Temporal recognizer: one forward over the T-token joint sequence (it reasons
         # over all T positions; masked frames stay in the tensor, so its cost does not
         # scale with frame_util). Included so the AR GMACs/Params reflect the head.
         if recognizer is not None:
-            z_phi_seq  = torch.stack([o["z_phi"] for o in outs_ar], dim=1)
-            mask_full  = torch.ones(z_phi_seq.shape[0], T, device=device)
-            mac_recog  = count_macs(recognizer, z_phi_seq, mask_full, seq_len=T)
-            act_recog  = measure_activation_bytes(recognizer, z_phi_seq, mask_full)
+            z_v_seq_ar = vis_enc(
+                I_seq.reshape(Bsz * T, *I_seq.shape[2:]), n_segment=T
+            ) if vis_enc is phi.vision_enc else vis_enc(
+                I_seq.reshape(Bsz * T, *I_seq.shape[2:]))
+            z_ar_seq   = torch.cat(
+                [z_v_seq_ar, z_audio.reshape(Bsz * T, -1)], dim=-1
+            ).reshape(Bsz, T, -1)                                          # (B, T, 2d)
+            mask_full  = torch.ones(z_ar_seq.shape[0], T, device=device)
+            mac_recog  = count_macs(recognizer, z_ar_seq, mask_full, seq_len=T)
+            act_recog  = measure_activation_bytes(recognizer, z_ar_seq, mask_full)
     else:
         outs = [phi(I_seq[:, t], A_seq[:, t], B_seq[:, t]) for t in range(T)]
         z_v_seq = torch.stack([o["z_v"] for o in outs], dim=1)
@@ -402,7 +427,25 @@ def measure_efficiency(
         sensor_seconds = {m: util[m] * window_s for m in MODALITY_ORDER}
 
     energy = compute_energy(int(total_macs), int(act_bytes), sensor_seconds, cfg)
-    params = count_parameters(phi) + count_parameters(pi)
+
+    # Params: count only the modules this task actually EXECUTES. φ is a shared trunk
+    # holding both vision encoders (raw-pixel and pre-extracted-feature) and both audio
+    # encoders, plus align_proj — which exists solely for the Stage-1/3 feature-
+    # distillation loss and is dead at inference. Billing all of them would inflate the
+    # deployed parameter count, which is exactly the column the paper compares.
+    unused = []
+    if getattr(phi, "align_proj", None) is not None:
+        unused.append(phi.align_proj)
+    for enc in (getattr(phi, "vision_enc", None), getattr(phi, "vision_feat_enc", None)):
+        if enc is not None and enc is not vis_enc:
+            unused.append(enc)
+    for enc in (getattr(phi, "audio_enc", None), getattr(phi, "audio_feat_enc", None)):
+        if enc is not None and enc is not aud_enc:
+            unused.append(enc)
+    if ar_no_behavior:
+        unused.append(phi.behavior_enc)
+    params = count_parameters(phi) - sum(count_parameters(m) for m in unused)
+    params += count_parameters(pi)
     if recognizer is not None:
         params += count_parameters(recognizer)
 

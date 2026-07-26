@@ -12,6 +12,8 @@ model:
   behavior_dim:   3
   behavior_T:     8
   dropout:        0.0
+  use_recognizer_head: true   # "fixed" mode by default; see configs/paper.yaml for the
+                              # literal-paper AR path (no recognizer).
 
 loss:
   alpha:        0.5
@@ -22,6 +24,7 @@ loss:
   lambda_frame: 0.3
   eta1:         1.0
   eta2:         1.0
+  paper_efficiency_gate: false   # see configs/paper.yaml for the literal Eq.9 gate
 
 tau:
   start:    1.0
@@ -63,3 +66,10 @@ ckpt:
 
 log:
   print_every: 1
+
+eval:
+  enabled:      true
+  every_epochs: 1     # tiny debug run: eval every epoch
+  max_batches:  5     # only a handful of val batches
+  batch_size:   2
+  tau:          null  # → tau.end (0.5 in debug)

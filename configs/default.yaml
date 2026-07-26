@@ -13,29 +13,35 @@ model:
   behavior_dim:   3
   behavior_T:     16
   dropout:        0.1
-  visual_feat_dim: 2048   # AR student vision: consume pre-extracted OmniVore/VideoMAE
-                          # features (same source as the teacher) instead of raw pixels,
-                          # so distillation can transfer the strong visual teacher. Set 0
-                          # to revert to the raw-pixel FasterNet student. Must match the
-                          # teacher visual .npy width (epic_visual_feat_dir).
+  visual_feat_dim: 2048
+  use_recognizer_head: true  # AR recognition mode. true ("fixed", default — this repo's
+                          # non-paper fix, see models/fusion.py TemporalKeyframeHead
+                          # docstring): a separate temporal-attention head classifies the
+                          # KEPT keyframes jointly, so policy selection genuinely changes
+                          # the prediction. false ("paper" mode, see configs/paper.yaml):
+                          # no recognizer — reproduces the paper's literal §3.2 design
+                          # (mask-pooled INDEPENDENT per-frame phi logits), including its
+                          # known property that keyframe selection barely moves the argmax.
+
 
 # ── Loss weights ───────────────────────────────────────────────────────────
-# Student CFD loss (paper Eq. 4):  L_phi = alpha*L_KD + (1-alpha)*L_GT(CE) + beta*L1
-# All values below are the paper's REPORTED optima (verified against arXiv 2506.21080v1):
-#   alpha=0.90, beta=0.85           — Supp. "CFD Loss Ablations" (best row of the table)
-#   gamma=10, lambdas=[1,0.05,0.03] — Table 4 / "modality usage" ablation (best row)
-#   eta1=0.95, eta2=1.2             — Supp. "Model Components Ablations" (best row)
-#   T (KD temperature)=1.0          — Supp. "Hyper-parameters" (EPIC tau=1.0; EasyCom tau=10.0)
-# Efficiency cost is squared, C_k=(|U_k|_0/C)^2 (paper Eq. 10) — see losses/distillation.py.
 loss:
-  alpha:       0.90       # KD vs CE balance (paper Supp. CFD-loss ablation)
-  beta:        0.85       # L1 feature-alignment weight (paper Supp. CFD-loss ablation)
-  T:           1.0        # KD temperature; EPIC-Kitchens tau=1.0 (paper Supp.; EasyCom uses 10.0)
-  gamma_miscls: 10.0      # accuracy-efficiency trade-off (paper Table 4)
-  lambdas: [1, 0.05, 0.03]  # ASL/BA per-modality costs [Visual, Audio, Behavior] (paper Table 4)
+  alpha:       0.90       # KD weight in L_phi (paper Table 15 optimal)
+  beta:        0.85       # L1 alignment weight (paper Table 15 optimal)
+  T:           1.0        # KD temperature (paper Supp. B: τ=1.0 for EK)
+  gamma_miscls: 10.0      # accuracy-efficiency trade-off (paper Table 4 optimal)
+  lambdas: [1, 0.05, 0.03]  # per-modality costs [Visual, Audio, Behavior] (paper Table 4)
   lambda_frame: 1.0       # AR keyframe-budget weight = visual cost lambda_visual=1 (paper Table 4)
-  eta1:        0.95       # L_pi weight in joint loss (paper Supp. eta ablation)
-  eta2:        1.2        # L_phi weight in joint loss (paper Supp. eta ablation)
+  eta1:        0.95       # L_pi weight in joint loss (paper Table 14 optimal)
+  eta2:        1.2        # L_phi weight in joint loss (paper Table 14 optimal)
+  paper_efficiency_gate: false  # Policy efficiency-cost formula. false (default, "fixed"
+                          # mode): smooth relaxation L_pi = gamma*CE + sum(lambda_k *
+                          # frac_kept_k^2), unconditional. true ("paper" mode, see
+                          # configs/paper.yaml): literal Eq. 9 — L_pi = CE + sum(lambda_k *
+                          # C_k), where C_k is the squared keep-fraction ONLY on samples
+                          # the model currently predicts correctly, else a flat cost
+                          # `gamma_miscls` (see losses/distillation.py). No effect on BA
+                          # (continuous regression — the correctness gate is undefined).
 
 # ── Gumbel-Softmax temperature annealing ───────────────────────────────────
 tau:
@@ -49,8 +55,8 @@ train:
   seed:          42
 
   stage1:
-    epochs:      100       # paper trains 150 total; split ~100/30/20 across stages
-    batch_size:  64
+    epochs:      15       # paper trains 150 total; split ~100/30/20 across stages
+    batch_size:  32
     lr:          2.0e-4
     weight_decay: 1.0e-2
 
@@ -75,25 +81,14 @@ data:
   # Real dataset roots (set to null to fall back to random stubs)
   epic_root:     /share/home/u25172/Data/EPIC/EPIC-KITCHENS                      # EPIC-KITCHENS rgb_frames root
   epic_annot_dir: /share/home/u25172/Data/EPIC/annotations                       # dir containing EPIC/ folder with PKL files
-  easycom_root:  /share/home/u25172/Data/EasyComDataset                                                              # set to null to skip ASL (EasyCom)
-  aea_root:      /share/home/u25172/Data/AEA_Data               # AEA for BA
+  easycom_root:  null #/share/home/u25172/Data/EasyComDataset                         # set to null to skip ASL (EasyCom)
+  aea_root:      null #/share/home/u25172/Data/AEA_Data               # AEA for BA
   # TIM pre-extracted features (set to null to fall back to zero-padded features)
   # Run external/TIM/feature_extractors/omnivore + videomae, then merge_features.py
-  # IMPORTANT: these must point at the REAL extracted TIM features or knowledge
-  # distillation degrades to KD-on-noise. Verify both dirs exist before training
-  # (the dataset prints a loud warning if they don't).
-  epic_visual_feat_dir: /share/home/u25172/EPIC/epic_visual_features           # merged OmniVore+VideoMAE .npy per video, D=2048 (TEACHER input)
-  # AuditorySlowFast .npy per video, D=2304. Feeds the TEACHER, AND (by default)
-  # is pooled to feed the STUDENT's audio token z_a — so setting this also
-  # activates the student's audio modality (paper: AR student uses audio).
-  epic_audio_feat_dir:  /share/home/u25172/EPIC/epic_audio_features
-  # OPTIONAL raw-audio override for the student. Only needed if you have source
-  # video and want the student to encode raw waveform instead of the .npy above.
-  # Layout: {epic_audio_root}/{participant}/{video_id}.wav (24 kHz mono) via
-  # data/extract_epic_audio.py. Leave null to use the AuditorySlowFast .npy.
-  epic_audio_root:      null
+  epic_visual_feat_dir: /share/home/u25172/Data/EPIC/epic_visual_features           # merged OmniVore+VideoMAE .npy per video, D=2048
+  epic_audio_feat_dir:  /share/home/u25172/Data/EPIC/epic_audio_features          # AuditorySlowFast .npy per video, D=2304
   epic_feat_stride: 12         # EPIC-KITCHENS 60fps, features extracted at 5fps → stride=12 frames
-  num_workers: 8               # DataLoader workers; set to 0 only on Windows (deadlock)
+  num_workers: 2             # DataLoader workers; set to 0 only on Windows (deadlock)
 
 # ── Checkpointing ──────────────────────────────────────────────────────────
 ckpt:
@@ -104,3 +99,10 @@ ckpt:
 # ── Logging ────────────────────────────────────────────────────────────────
 log:
   print_every:  10         # steps
+
+eval:
+  enabled:      true
+  every_epochs: 1     # tiny debug run: eval every epoch
+  max_batches:  5     # only a handful of val batches
+  batch_size:   2
+  tau:          null  # → tau.end (0.5 in debug)

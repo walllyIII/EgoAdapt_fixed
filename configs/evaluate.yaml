@@ -17,8 +17,12 @@ model:
   behavior_dim:   3
   behavior_T:     16
   dropout:        0.1
-  visual_feat_dim: 2048   # must match training: AR student consumes pre-extracted
-                          # OmniVore/VideoMAE visual features (set 0 for raw-pixel student)
+  visual_feat_dim: 2048
+  use_recognizer_head: true  # MUST match the checkpoints being loaded: true → build
+                          # TemporalKeyframeHead and load it via --ckpt_recog ("fixed"
+                          # mode). false → no recognizer; evaluate_ar falls back to
+                          # mask-pooled per-frame phi logits ("paper" mode — use
+                          # configs/paper.yaml-trained checkpoints with this setting).
 
 # ── Loss (unused at eval, kept for config compatibility) ────────────────────
 loss:
@@ -27,8 +31,10 @@ loss:
   T:            1.0
   gamma_miscls: 10.0
   lambdas: [1, 0.05, 0.03]  # [Visual, Audio, Behavior] (paper Table 4)
+  lambda_frame: 1.0
   eta1:         0.95
   eta2:         1.2
+  paper_efficiency_gate: false  # unused at eval (training-only loss term)
 
 # ── Inference temperature (low = sharp/discrete modality selection) ──────────
 tau:
@@ -65,12 +71,12 @@ data:
   sequence_T:   8
   img_size:     224
   audio_T:      128
-  epic_root:           /root/autodl-tmp/Data/EPIC/EPIC-KITCHENS
-  epic_annot_dir:      /root/autodl-tmp/Data/EPIC/annotations
-  easycom_root:        null  # skip ASL
-  aea_root:            /root/autodl-tmp/Data/AEA_Data
-  epic_visual_feat_dir: /root/autodl-tmp/Data/EPIC/epic_visual_features
-  epic_audio_feat_dir:  /root/autodl-tmp/Data/EPIC/epic_audio_features
+  epic_root:           /share/home/u25172/Data/EPIC/EPIC-KITCHENS
+  epic_annot_dir:      /share/home/u25172/Data/EPIC/annotations
+  easycom_root:        /share/home/u25172/Data/EasyComDataset
+  aea_root:            /share/home/u25172/Data/AEA_Data
+  epic_visual_feat_dir: /share/home/u25172/Data/EPIC/epic_visual_features
+  epic_audio_feat_dir:  /share/home/u25172/Data/EPIC/epic_audio_features
   epic_feat_stride: 12  # features extracted at 5fps on 60fps video (stride=12 frames)
   num_workers: 2
 

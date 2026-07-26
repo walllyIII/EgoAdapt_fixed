@@ -100,7 +100,8 @@ def train_step(
     logits_noun = out_phi.get("logits_noun")
     if logits_noun is not None and "y_noun" in batch:
         y_noun = batch["y_noun"].to(device)
-        noun_ce = F.cross_entropy(logits_noun, y_noun)
+        noun_ce = F.cross_entropy(logits_noun, y_noun,
+                                  label_smoothing=weights.label_smoothing)
         teacher_noun = teacher_out.get("logits_noun")
         if teacher_noun is not None:
             teacher_noun = teacher_noun.to(device)
@@ -126,6 +127,7 @@ def train_step_seq(
     optimizer: torch.optim.Optimizer,
     device: str = "cpu",
     recognizer=None,                  # TemporalKeyframeHead (AR sequence recognizer)
+    use_behavior: bool = True,        # False → drop AR's dead constant behavior token
 ) -> Dict[str, float]:
     """
     Multi-frame Stage-1 step — trains φ (and the temporal recognizer) exactly the
@@ -158,11 +160,15 @@ def train_step_seq(
 
     optimizer.zero_grad()
 
-    # One batched forward over all B*T frames.
+    # One batched forward over all B*T frames. n_segment=T tells φ's TSM how the time
+    # axis is folded into the batch dim; without it the shift would silently be a
+    # no-op and the per-frame features would stay permutation-invariant.
     out_phi = phi(
         I_seq.reshape(B * T, *I_seq.shape[2:]),
         A_seq.reshape(B * T, *A_seq.shape[2:]),
         B_seq.reshape(B * T, *B_seq.shape[2:]),
+        n_segment=T,
+        use_behavior=use_behavior,
     )
 
     def _pool(x):  # (B*T, D) → (B, D) mean over the T frames (matches eval logit-mean)
@@ -199,7 +205,7 @@ def train_step_seq(
     if logits_noun is not None and "y_noun" in batch_seq:
         y_noun  = batch_seq["y_noun"].to(device)
         nl      = _pool(logits_noun)               # (B, C_noun) pooled
-        noun_ce = F.cross_entropy(nl, y_noun)
+        noun_ce = F.cross_entropy(nl, y_noun, label_smoothing=weights.label_smoothing)
         if teacher_noun is not None:
             tn = teacher_noun.to(device)
             noun_kd = kd_loss(nl, tn, T=weights.T)
@@ -213,17 +219,18 @@ def train_step_seq(
     # ── Temporal recognizer (PRIMARY AR signal): distil the SEQUENCE prediction ──
     # over ALL frames (frame_mask=None) against the segment teacher, verb + noun.
     if recognizer is not None:
-        z_phi_seq = out_phi["z_phi"].reshape(B, T, -1)          # (B, T, d)
-        seq_verb, seq_noun = recognizer(z_phi_seq, frame_mask=None)
+        z_ar_seq = out_phi["z_ar"].reshape(B, T, -1)            # (B, T, 2d) live modalities
+        seq_verb, seq_noun = recognizer(z_ar_seq, frame_mask=None)
         recog_kd = kd_loss(seq_verb, teacher_logits, T=weights.T)
-        recog_ce = F.cross_entropy(seq_verb, y)
+        recog_ce = F.cross_entropy(seq_verb, y, label_smoothing=weights.label_smoothing)
         losses["loss"]     = losses["loss"] + weights.alpha * recog_kd \
                              + (1 - weights.alpha) * recog_ce
         losses["recog_kd"] = recog_kd
         losses["recog_ce"] = recog_ce
         if "y_noun" in batch_seq:
             y_noun = batch_seq["y_noun"].to(device)
-            recog_noun_ce = F.cross_entropy(seq_noun, y_noun)
+            recog_noun_ce = F.cross_entropy(seq_noun, y_noun,
+                                            label_smoothing=weights.label_smoothing)
             if teacher_noun is not None:
                 recog_noun_kd = kd_loss(seq_noun, teacher_noun.to(device), T=weights.T)
                 losses["loss"] = losses["loss"] + weights.alpha * recog_noun_kd \

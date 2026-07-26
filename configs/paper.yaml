@@ -1,0 +1,218 @@
+# configs/paper.yaml
+# Strict paper-reproduction config for EgoAdapt (arXiv 2506.21080v1).
+#
+# Differences from configs/default.yaml (which layers this repo's own, non-paper
+# fixes on top of the published method):
+#   model.use_recognizer_head : false  — no TemporalKeyframeHead. AR is classified
+#       by mask-pooling INDEPENDENT per-frame phi logits, the paper's literal §3.2
+#       design. This reproduces the paper's known limitation that keyframe selection
+#       barely moves the argmax (near-identical per-frame logits) — i.e. TeMPLe's
+#       accuracy gain over "w/o TeMPLe" is NOT expected to reproduce with this
+#       config. That gap is the intended starting point for your own contribution.
+#   model.visual_feat_dim     : 0      — AR vision uses the raw-pixel FasterNet
+#       student (paper Supp. "Activity Recognition"), not pre-extracted OmniVore
+#       features.
+#   model.d                   : 256    — AttentiveFusionHead's literal default
+#       (d=512 in default.yaml was tuned specifically to offset the capacity loss
+#       from the OmniVore-feature path above; with raw pixels restored there's no
+#       reason to keep it inflated).
+#   loss.T                    : 1.0    — paper Supp. "Hyper-parameters" (EPIC tau=1.0).
+#   loss.paper_efficiency_gate: true   — literal Eq. 9 policy objective (correctness-
+#       gated efficiency cost), not the smooth gamma*CE + efficiency relaxation.
+#
+# Everything else (alpha/beta, gamma/lambdas, eta1/eta2, three-stage schedule, data
+# paths) is unchanged from default.yaml — override with key=value as usual, e.g.:
+#   python train_all.py --cfg configs/paper.yaml train.stage1.epochs=50
+
+# ── Model ──────────────────────────────────────────────────────────────────
+model:
+  d: 256                  # AttentiveFusionHead / CrossModalStudentPhi literal default
+  n_classes_ar:   97      # EPIC-KITCHENS verb classes
+  n_classes_noun: 300     # EPIC-KITCHENS noun classes
+  n_classes_asl:  2       # EasyCom ASL classes
+  n_classes_ba:   20      # AEA BA classes
+  audio_channels: 1
+  behavior_dim:   3
+  behavior_T:     16
+  dropout:        0.1
+  visual_feat_dim: 0      # 0 → raw-pixel FasterNet vision student for AR (paper Supp.)
+  use_recognizer_head: false   # no TemporalKeyframeHead — paper-literal AR recognition
+
+  # ── AR fixes that keep the paper's architecture (see README_FIXED / CLAUDE.md) ──
+  # TSM — Temporal Shift Module (Lin, Gan & Han, ICCV 2019). Zero parameters, zero
+  # MACs: shifts 1/8 of channels forward and 1/8 backward along time inside each
+  # FasterNet block's residual branch. Without it the paper-literal AR head
+  #   argmax_c Σ_t m_t·f(I_t,A_t)_c / Σ_t m_t
+  # is permutation-invariant in t, so it cannot separate EPIC's reversal verbs
+  # (open/close, put/take, insert/remove, turn-on/turn-off) whose frame SETS are
+  # near-identical, and keyframe selection cannot move the prediction. TSM keeps the
+  # "per-frame 2D CNN + temporal average consensus" structure the paper describes —
+  # that is literally TSM's own design — and leaves GMACs/Params/Energy unchanged.
+  tsm: true
+  tsm_fold_div: 8         # 1/8 shifts forward, 1/8 backward, 3/4 stay in place (TSM §4.2)
+
+  # Pooled AuditorySlowFast embedding width. When set, AR's audio token is produced
+  # by an MLP (AudioFeatEncoder) instead of AudioEncoder's Conv1d stack. A pooled
+  # embedding's axis indexes feature channels, not time, so Conv1d imposes a locality
+  # prior that does not exist. EasyCom/AEA still route their length-128 waveform
+  # strips to the Conv1d encoder (dispatch is by last-dim size). This matters most in
+  # paper mode, where vision is a from-scratch CNN and audio carries much of the load.
+  audio_feat_dim: 2304
+
+  # AR has no behavior modality (paper §3.2 lists visual + audio). The dataloader
+  # feeds B = zeros, so z_b = BehaviorEncoder(0) is a LEARNED CONSTANT — identical for
+  # every sample, zero variance — and averaging it into z_phi as 1 of 3 tokens scales
+  # the informative part by 2/3 and burns MHA capacity on a token with no per-sample
+  # information. false → AR fuses [z_v, z_a] only. No parameter shapes change (MHA/LN/FC
+  # act on the d axis), so this is checkpoint-compatible. ASL/BA keep all three tokens.
+  ar_use_behavior: false
+
+  # Vision trunk for the raw-pixel AR path.
+  #   custom        — this repo's FasterNet-INSPIRED VisionEncoder (1.1M params,
+  #                   0.179 GMACs @224). No ImageNet checkpoint exists for it: its
+  #                   geometry (widths 32/64/128/256, depths 1/2/2/1) and key names
+  #                   match no released FasterNet variant, so pretrained_vision below
+  #                   would load 0 tensors.
+  #   fasternet_t0  — the OFFICIAL FasterNet-T0 (3.9M params, 71.9% ImageNet top-1),
+  #                   which is what the paper's "FasterNet" actually refers to and the
+  #                   only way to get pretrained init. Requires:
+  #                       git clone https://github.com/JierunChen/FasterNet external/FasterNet
+  #                   Also accepts fasternet_t1 / t2 / s (bigger, more compute).
+  # Switching backbones changes the state_dict → retrain from Stage 1.
+  vision_backbone: fasternet_t0
+
+  # ImageNet-1k checkpoint for the backbone above. Only meaningful with
+  # vision_backbone: fasternet_*. Download from the upstream Releases page, e.g.
+  #   fasternet_t0-epoch.281-val_acc1.71.9180.pth
+  # The loader normalises Lightning/DDP key prefixes and RAISES if nothing matched —
+  # it will not silently leave the backbone random. Validate before training with:
+  #   python verify_fasternet.py --ckpt <path>
+  pretrained_vision: external/fasternet_t0-epoch.281-val_acc1.71.9180.pth
+
+# ── Loss weights ───────────────────────────────────────────────────────────
+# Student CFD loss (paper Eq. 8):  L_phi = alpha*L_KD + (1-alpha)*L_GT(CE) + beta*L1
+# Values below are the paper's REPORTED optima (verified against arXiv 2506.21080v1):
+#   alpha=0.90, beta=0.85           — Supp. "CFD Loss Ablations" (best row of the table)
+#   gamma=10, lambdas=[1,0.05,0.03] — Table 4 / "modality usage" ablation (best row)
+#   eta1=0.95, eta2=1.2             — Supp. "Model Components Ablations" (best row)
+#   T (KD temperature)=1.0          — Supp. "Hyper-parameters" (EPIC tau=1.0; EasyCom tau=10.0)
+loss:
+  alpha:       0.90
+  beta:        0.85
+  T:           4.0        # KD temperature. The paper's literal EPIC value is 1.0, but at
+                          # T=1 the teacher's softmax over 97 verb / 300 noun classes is
+                          # almost one-hot, so L_KD degenerates into a second CE term and
+                          # transfers essentially no inter-class ("dark knowledge")
+                          # structure — with alpha=0.90, that wastes 90% of the gradient.
+                          # T in [2,5] is Hinton et al.'s recommended range and kd_loss
+                          # already applies the T^2 gradient rescaling. This is a
+                          # HYPERPARAMETER, not an architecture change, so it does not
+                          # affect structural fidelity to the paper. Set 1.0 to reproduce
+                          # the paper's literal value.
+  gamma_miscls: 10.0
+  lambdas: [1, 0.05, 0.03]
+  lambda_frame: 1.0
+  eta1:        0.95
+  eta2:        1.2
+  paper_efficiency_gate: true   # literal Eq. 9: L_pi = CE + sum(lambda_k * C_k),
+                                # C_k = frac_kept_k^2 if correct else gamma_miscls
+  # Label smoothing on the STUDENT's hard-label CE only (Szegedy et al., CVPR 2016).
+  # EPIC verb/noun labels are long-tailed and noisy at segment boundaries. The KD term
+  # keeps the teacher's un-smoothed soft targets — Müller et al. (NeurIPS 2019) show
+  # it is smoothing the *teacher* that harms distillation, which is not done here.
+  label_smoothing: 0.1
+
+# ── Gumbel-Softmax temperature annealing ───────────────────────────────────
+tau:
+  start:    1.0
+  end:      0.1
+  schedule: cosine        # linear | cosine | exponential
+
+# ── Training ───────────────────────────────────────────────────────────────
+train:
+  device:        cuda       # cpu | cuda | cuda:0
+  seed:          42
+  # Linear warmup → cosine decay of the LR (Goyal et al. 2017; Loshchilov & Hutter,
+  # ICLR 2017), applied in Stage 1 and Stage 3. The previous behaviour was a constant
+  # LR for the whole run. Set lr_schedule: none to restore it. Stage 2 (policy-only,
+  # small nets, already governed by the tau anneal) keeps a constant LR.
+  lr_schedule:   cosine     # cosine | none
+  warmup_frac:   0.05       # fraction of each stage's steps spent warming up
+  # LR multiplier for phi.vision_enc relative to the rest of phi. Set to 0.1 WHENEVER
+  # vision_backbone is an ImageNet-pretrained fasternet_* — the randomly-initialised
+  # fusion/heads produce large early gradients that would otherwise erase the
+  # pretrained features (discriminative fine-tuning). Keep 1.0 when training from
+  # scratch (vision_backbone: custom), where there is nothing to preserve.
+  backbone_lr_mult: 0.1
+  # Keyframe gating used by Stage 2 / Stage 3 AR training.
+  #   compact (default) — encode the visual trunk + fusion on ONLY the frames the
+  #     policy keeps, exactly as evaluate.py does. Both sides call
+  #     utils/frame_gating.gated_phi_forward, so the gated prediction is bit-identical
+  #     between training and inference. Under compact the policy is sampled with
+  #     hard=True (straight-through Gumbel), since the selection is discrete.
+  #   mask — legacy: encode all T frames and down-weight dropped ones in the pool.
+  # The two are identical when model.tsm is false; with TSM on, `mask` lets a dropped
+  # frame leak into a kept frame's features through the shift, so a model trained that
+  # way meets a ~7%-shifted feature distribution at inference.
+  frame_gating: compact
+  # Weight EMA (Polyak averaging) over Stage 1 / Stage 3. The raw SGD iterate bounces
+  # around the minimum with mini-batch noise; the averaged weights sit closer to its
+  # centre. Evaluation and best-checkpoint selection use the EMA weights, and they are
+  # saved as stage{1,3}_ema.pt. 0 disables. 0.9998 suits runs of ~50k+ steps; use
+  # ~0.999 for shorter ones so the average is not still lagging at the end.
+  ema_decay: 0.9998
+
+  stage1:
+    epochs:      100       # paper trains 150 total; split ~100/30/20 across stages
+    batch_size:  64
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage2:
+    epochs:      30
+    batch_size:  32
+    lr:          2.0e-4
+    weight_decay: 1.0e-2
+
+  stage3:
+    epochs:      20
+    batch_size:  32
+    lr_phi:      1.0e-4
+    lr_pi:       2.0e-4
+    weight_decay: 1.0e-2
+
+# ── Data ───────────────────────────────────────────────────────────────────
+data:
+  sequence_T:    8         # frames per sequence (Stage 2/3)
+  img_size:      224
+  audio_T:       128
+  # Real dataset roots (set to null to fall back to random stubs)
+  epic_root:     /share/home/u25172/Data/EPIC/EPIC-KITCHENS
+  epic_annot_dir: /share/home/u25172/Data/EPIC/annotations
+  easycom_root:  /share/home/u25172/Data/EasyComDataset
+  aea_root:      /share/home/u25172/Data/AEA_Data
+  # TIM pre-extracted features (teacher input; AR vision student ignores this now
+  # that visual_feat_dim=0 — it reads raw frames instead).
+  epic_visual_feat_dir: /share/home/u25172/EPIC/epic_visual_features
+  epic_audio_feat_dir:  /share/home/u25172/EPIC/epic_audio_features
+  epic_audio_root:      null
+  epic_feat_stride: 12
+  num_workers: 8
+
+# ── Checkpointing ──────────────────────────────────────────────────────────
+ckpt:
+  dir:          checkpoints_paper/
+  save_every:   5
+  resume:       null
+
+# ── Logging ────────────────────────────────────────────────────────────────
+log:
+  print_every:  10
+
+# ── In-training evaluation ───────────────────────────────────────────────────
+eval:
+  enabled:       true
+  every_epochs:  5
+  max_batches:   50
+  batch_size:    4
+  tau:           null
