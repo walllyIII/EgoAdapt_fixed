@@ -36,6 +36,7 @@ import torch
 
 from models.fusion import CrossModalStudentPhi
 from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from models.adafuse import build_adafuse, adafuse_lambda
 from train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
 from losses.distillation import pi_loss
 from data.datasets import build_easycom_loader, build_aea_loader
@@ -59,6 +60,9 @@ def main():
                        help="Path to Stage-1 phi checkpoint (strongly recommended)")
     extra.add_argument("--resume",   default=None,
                        help="Path to a previous train_asl_ba checkpoint to resume from")
+    extra.add_argument("--ckpt_adafuse", default=None,
+                       help="Pre-load AdaFuse channel-policy weights "
+                            "(model.ab_temporal=adafuse)")
     extra.add_argument("--tasks",    default="asl,ba",
                        help="Comma-separated tasks to train: asl, ba, or asl,ba")
     known, remaining = extra.parse_known_args()
@@ -98,6 +102,13 @@ def main():
         behavior_dim=int(cfg.model.behavior_dim),
         behavior_T=int(cfg.model.behavior_T),
         dropout=float(cfg.model.dropout),
+        # Mirror train_all.py: without these the vision encoder here would be built
+        # WITHOUT the TemporalShift modules, so a checkpoint trained with model.tsm
+        # true would load into a structurally different encoder and model.ab_temporal
+        # could not leave "none".
+        tsm=bool(getattr(cfg.model, "tsm", False)),
+        tsm_fold_div=int(getattr(cfg.model, "tsm_fold_div", 8)),
+        vision_backbone=str(getattr(cfg.model, "vision_backbone", "custom")),
     ).to(device)
 
     if known.ckpt_phi:
@@ -113,7 +124,22 @@ def main():
         n_classes_ba=int(cfg.model.n_classes_ba),
     ).to(device)
 
-    opt = build_adamw(pi_ab, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
+    # ASL/BA visual-path rung. The controller trains alongside pi_ab (phi stays frozen);
+    # its parameters live outside phi's state_dict, hence the separate checkpoint below.
+    ab_temporal, adafuse_ctrl = build_adafuse(cfg, phi)
+    lam_chan_max = float(getattr(cfg.loss, "lambda_channel", 0.1))
+    opt_groups = [{"params": [p for p in pi_ab.parameters() if p.requires_grad]}]
+    if adafuse_ctrl is not None:
+        adafuse_ctrl = adafuse_ctrl.to(device)
+        if known.ckpt_adafuse:
+            load_checkpoint(known.ckpt_adafuse, adafuse_ctrl, device=device, strict=False)
+        opt_groups.append({"params": list(adafuse_ctrl.parameters())})
+    print(f"  ab_temporal : {ab_temporal}"
+          + (f"  (blocks={len(adafuse_ctrl.policies)}, point={adafuse_ctrl.point})"
+             if adafuse_ctrl is not None else ""))
+
+    opt = torch.optim.AdamW(opt_groups, lr=float(s2.lr),
+                            weight_decay=float(s2.weight_decay))
 
     # ── Resume pi_ab ─────────────────────────────────────────────────────────
     meta        = resume_or_init(known.resume, pi_ab, opt, device)
@@ -177,6 +203,8 @@ def main():
                     phi, pi_ab, batch_seq, lambdas, task="asl",
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt, device=device,
+                    ab_temporal=ab_temporal, adafuse_ctrl=adafuse_ctrl,
+                    lam_channel=adafuse_lambda(global_step, n_total, lam_chan_max),
                 )
                 logger.log(2, epoch, global_step,
                            {f"asl_{k}": v for k, v in losses.items()})
@@ -195,6 +223,8 @@ def main():
                     phi, pi_ab, batch_seq, lambdas, task="ba",
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt, device=device,
+                    ab_temporal=ab_temporal, adafuse_ctrl=adafuse_ctrl,
+                    lam_channel=adafuse_lambda(global_step, n_total, lam_chan_max),
                 )
                 logger.log(2, epoch, global_step,
                            {f"ba_{k}": v for k, v in losses.items()})
@@ -209,6 +239,12 @@ def main():
         os.path.join(str(cfg.ckpt.dir), "aslba_final.pt"),
         pi_ab, opt, global_step, int(s2.epochs),
     )
+    if adafuse_ctrl is not None:
+        # Separate file — the controller is deliberately not part of phi's state_dict.
+        save_checkpoint(
+            os.path.join(str(cfg.ckpt.dir), "aslba_adafuse_final.pt"),
+            adafuse_ctrl, opt, global_step, int(s2.epochs),
+        )
     logger.close()
 
     print(f"\n{'═'*60}")

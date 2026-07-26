@@ -121,6 +121,30 @@ def policy_efficiency_loss(
     return loss
 
 
+def channel_efficiency_loss(
+    keep_ratio: torch.Tensor,     # 0-d tensor: mean fraction of channels recomputed
+    lam_channel: float,
+) -> torch.Tensor:
+    """Reuse incentive for AdaFuse's channel policy (models/adafuse.py).
+
+        L_chan = lambda_channel * keep_ratio^2
+
+    Same squared-fraction form as ``policy_efficiency_loss`` so the two efficiency
+    terms stay on one scale.
+
+    This term is **not optional** for the c-only (keep / reuse) policy this repo uses.
+    AdaFuse's published policy has a third ``skip`` branch and a lambda*FLOPs regulariser;
+    dropping ``skip`` removes the only branch that is strictly worse than ``keep`` for
+    the task loss, so under a pure task objective ``keep`` weakly dominates ``reuse``
+    and the policy collapses to recomputing every channel (keep_ratio -> 1.0, i.e. the
+    plain per-frame encoder). This penalty is what makes reuse worth choosing. Ramp
+    ``lam_channel`` from 0: AdaFuse's lambda=0.1 was tuned on a converged
+    Something-Something model, and applying full efficiency pressure to an
+    unconverged task loss collapses the policy the other way.
+    """
+    return lam_channel * keep_ratio ** 2
+
+
 def _paper_gated_efficiency_loss(
     masks: torch.Tensor,          # (B, T, K)  soft keep-masks
     lambdas: List[float],

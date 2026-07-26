@@ -10,8 +10,10 @@ import torch.nn.functional as F
 from typing import Dict, List
 
 from models.fusion import CrossModalStudentPhi
-from losses.distillation import cfd_loss, kd_loss, pi_loss, pi_ar_loss, ba_pi_loss, CFDLossWeights
+from losses.distillation import (cfd_loss, kd_loss, pi_loss, pi_ar_loss, ba_pi_loss,
+                                 channel_efficiency_loss, CFDLossWeights)
 from utils.frame_gating import gated_phi_forward, mask_pool
+from utils.distributed import allreduce_grads
 
 # One-time warning when Stage-3 feature alignment is disabled (mirrors stage1_cfd).
 _WARNED_NO_ALIGN = False
@@ -46,6 +48,9 @@ def train_step_joint(
     paper_gate: bool = False,
     drop_ar_behavior: bool = False,              # True → AR fusion uses [z_v, z_a] only
     frame_gating: str = "compact",               # "compact" → encode ONLY kept frames (matches eval)
+    ab_temporal: str = "none",                   # ASL/BA visual path: "none"|"tsm"|"adafuse"
+    adafuse_ctrl=None,                           # AdaFuseController, or None
+    lam_channel: float = 0.0,                    # AdaFuse reuse incentive weight
 ) -> Dict[str, float]:
     """
     Joint training step.
@@ -72,8 +77,26 @@ def train_step_joint(
     if recognizer is not None:
         recognizer.train()
 
+    # AdaFuse gates the ASL/BA visual path only (see models/adafuse.py and the
+    # model.ab_temporal switch): AR keeps its own encoder behaviour so this branch
+    # stays independent of the AR keyframe work. Disabled explicitly on the AR path
+    # so a controller left enabled by a previous ASL/BA step cannot bleed across.
+    use_adafuse = (task in ("asl", "ba") and ab_temporal == "adafuse"
+                   and adafuse_ctrl is not None)
+    if adafuse_ctrl is not None:
+        if use_adafuse:
+            adafuse_ctrl.train()
+            adafuse_ctrl.set_state(tau=tau, hard=True, enabled=True)
+        else:
+            adafuse_ctrl.set_state(enabled=False)
+
     B, T = batch_seq["I_seq"].shape[:2]
-    teacher_logits_seq = teacher_logits_seq.to(device)   # (B, T, C)
+    # ``None`` = no teacher for this task (ASL/BA: EasyCom and AEA have no TIM-style
+    # teacher wired up). The CFD term is then omitted entirely rather than distilled
+    # against a placeholder — feeding zeros would pull the student towards a uniform
+    # distribution, which is worse than no distillation at all.
+    if teacher_logits_seq is not None:
+        teacher_logits_seq = teacher_logits_seq.to(device)   # (B, T, C)
 
     optimizer.zero_grad()
 
@@ -124,16 +147,29 @@ def train_step_joint(
         A  = A_seq.reshape(B * T, *A_seq.shape[2:])
         Bx = B_seq.reshape(B * T, *B_seq.shape[2:])
         # n_segment=T tells φ's TSM how the time axis is folded into the batch dim.
-        out = model_phi(I, A, Bx, n_segment=T, use_behavior=use_beh)
+        # AR always folds it (its paper-literal head needs TSM to break permutation
+        # invariance). ASL/BA fold it only when model.ab_temporal asks for temporal
+        # modelling — at "none" the shift stays a no-op and the encoder is the plain
+        # per-frame CNN, which is the baseline rung of the ASL/BA ladder.
+        n_seg = T if (task == "ar" or ab_temporal in ("tsm", "adafuse")) else None
+        out = model_phi(I, A, Bx, n_segment=n_seg, use_behavior=use_beh)
 
         logits_tensor = out["logits"].reshape(B, T, -1)  # (B, T, C)
         logits_noun_tensor = (
             out["logits_noun"].reshape(B, T, -1) if "logits_noun" in out else None
         )
-        # detach — these per-modality features are only inputs to pi (not L_phi)
-        z_v_t = out["z_v"].reshape(B, T, -1).detach()
-        z_a_t = out["z_a"].reshape(B, T, -1).detach()
-        z_b_t = out["z_b"].reshape(B, T, -1).detach()
+        # AR: detach — these per-modality features are only inputs to pi, and AR's
+        # L_phi already trains φ through logits_tensor.
+        # ASL/BA: keep the graph. L_pi is the ONLY task loss on those paths (BA has no
+        # CFD term at all), so detaching here would mean Stage 3 "joint" finetuning
+        # never actually updates φ for them — and, under ab_temporal="adafuse", would
+        # also cut the only signal reaching the channel policy.
+        _keep_graph = task in ("asl", "ba")
+        z_v_t = out["z_v"].reshape(B, T, -1)
+        z_a_t = out["z_a"].reshape(B, T, -1)
+        z_b_t = out["z_b"].reshape(B, T, -1)
+        if not _keep_graph:
+            z_v_t, z_a_t, z_b_t = z_v_t.detach(), z_a_t.detach(), z_b_t.detach()
         # Live-modality token sequence (z_v ⊕ z_a) for the AR recognizer — NOT detached:
         # L_pi finetunes φ through the recognizer's keyframe-gated prediction (true joint
         # training). Drops the dead behavior token that z_phi averaged in.
@@ -150,7 +186,8 @@ def train_step_joint(
         return mask_pool(x, pool_w) if ar_compact else x.mean(dim=1)
 
     student_logits_mean = _pool(logits_tensor)            # (B, C)
-    teacher_logits_mean = teacher_logits_seq.mean(dim=1)  # (B, C)
+    teacher_logits_mean = (teacher_logits_seq.mean(dim=1)
+                           if teacher_logits_seq is not None else None)
     # Feature alignment: student projection (phi.align_proj) pooled over time, aligned
     # to the REAL teacher embedding. No silent self-alignment — if either side is
     # unavailable the alignment term is zeroed inside cfd_loss.
@@ -173,6 +210,15 @@ def train_step_joint(
         y_traj   = batch_seq.get("y_ba_traj",   torch.zeros(B, 3, 3)).to(device)
         losses_pi  = ba_pi_loss(pi_out["ba_pred"], y_gaze, y_orient, y_traj,
                                 masks, lambdas, gamma=gamma_miscls, paper_gate=paper_gate)
+        losses_phi = {"loss": _zero, "kd": _zero, "ce": _zero}
+    elif teacher_logits_mean is None:
+        # ASL with no teacher wired up: L_pi is the whole objective (see the
+        # teacher_logits_seq note at the top of this function).
+        pi_out = model_pi(z_v_t, z_a_t, z_b_t, tau=tau, task="asl")
+        masks  = pi_out["masks"]
+        y_asl  = batch_seq.get("y_asl", batch_seq["y"]).to(device)
+        losses_pi  = pi_loss(pi_out["task_logits"], y_asl, masks, lambdas,
+                             gamma=gamma_miscls, paper_gate=paper_gate)
         losses_phi = {"loss": _zero, "kd": _zero, "ce": _zero}
     else:
         y = batch_seq["y"].to(device)
@@ -224,9 +270,25 @@ def train_step_joint(
                     losses_phi["loss"] = losses_phi["loss"] + noun_ce
 
     total = eta1 * losses_pi["loss"] + eta2 * losses_phi["loss"]
+    keep_ratio = adafuse_ctrl.keep_ratio() if use_adafuse else None
+    if keep_ratio is not None:
+        total = total + channel_efficiency_loss(keep_ratio, lam_channel)
     total.backward()
+    if use_adafuse:
+        allreduce_grads(adafuse_ctrl)   # see utils/distributed.allreduce_grads
     optimizer.step()
 
+    if keep_ratio is not None:
+        return {
+            "loss":          total.item(),
+            "loss_pi":       losses_pi["loss"].item(),
+            "loss_phi":      losses_phi["loss"].item(),
+            "pi_ce":         losses_pi["ce"].item(),
+            "pi_efficiency": losses_pi["efficiency"].item(),
+            "phi_kd":        losses_phi["kd"].item(),
+            "phi_ce":        losses_phi["ce"].item(),
+            "keep_ratio":    keep_ratio.item(),
+        }
     return {
         "loss":          total.item(),
         "loss_pi":       losses_pi["loss"].item(),

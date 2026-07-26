@@ -1,3 +1,2 @@
 stage,epoch,step,ar_verb_top1,ar_noun_top1,ar_action_top1,ar_total_samples,ar_util_frames
-1,1,800,40.0,0.0,0.0,10,1.0
-1,2,1600,10.0,20.0,0.0,10,1.0
+1,1,800,0.0,0.0,0.0,10,1.0

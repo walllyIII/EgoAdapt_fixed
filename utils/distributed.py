@@ -101,6 +101,25 @@ def wrap_ddp(model, local_rank: int, find_unused_parameters: bool = True):
     return DDP(model, find_unused_parameters=find_unused_parameters)
 
 
+def allreduce_grads(model) -> None:
+    """Average `model`'s gradients across ranks by hand. No-op when not distributed.
+
+    For modules DDP cannot wrap because their parameters are not reached through their
+    own ``forward``. models/adafuse.py's AdaFuseController is the case this exists for:
+    its policies are invoked from *inside* FasterNetBlock.forward, so DDP's forward
+    hook never fires (and calling a DDP module once per block would be six forwards per
+    iteration, which DDP's reducer does not support). Call this after ``loss.backward()``
+    and before ``optimizer.step()``.
+    """
+    if not is_dist():
+        return
+    world = float(get_world_size())
+    for p in model.parameters():
+        if p.grad is not None:
+            dist.all_reduce(p.grad, op=dist.ReduceOp.SUM)
+            p.grad /= world
+
+
 def set_epoch(loader, epoch: int) -> None:
     """Call sampler.set_epoch(epoch) so DistributedSampler reshuffles each epoch.
 

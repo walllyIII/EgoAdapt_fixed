@@ -171,6 +171,57 @@ def count_macs(
 # ──────────────────────────────────────────────────────────────────────────────
 # Activation memory (intermediate activations read/written during forward)
 # ──────────────────────────────────────────────────────────────────────────────
+def adafuse_gated_mac_share(vis_enc: nn.Module, x: torch.Tensor, ctrl) -> float:
+    """Fraction of the vision encoder's MACs that AdaFuse's channel policy can elide.
+
+    AdaFuse decides, per output channel and per frame, between recomputing (``keep``)
+    and taking the previous frame's value (``reuse``). Only the convolution that
+    *produces the gated tensor* can be skipped for a reused channel — everything
+    upstream feeds all output channels and still has to run. For ``FasterNetBlock``
+    (``PConv -> pw_exp(C->4C) -> BN -> ReLU -> pw_prj(4C->C) -> +x``) that is
+    ``pw_prj`` at ``point="residual"`` and ``pw_exp`` at ``point="expanded"``.
+
+    This measures the share instead of assuming it, because it depends on which blocks
+    are gated (``adafuse_blocks``), on the fusion point, and on the input resolution —
+    hardcoding a constant would silently go wrong the moment any of those changed.
+
+    Returned share × (1 - keep_ratio) is the encoder-level saving. As with modality
+    gating elsewhere in this file, the forward pass is dense and the saving is
+    analytic: AdaFuse reports theoretical FLOPs for the same reason (sparse channel
+    kernels are slower than dense ones on current hardware).
+    """
+    if ctrl is None or not getattr(ctrl, "_gated_blocks", None):
+        return 0.0
+
+    targets = {}
+    for blk in ctrl._gated_blocks:
+        conv = blk.pw_exp if ctrl.point == "expanded" else blk.pw_prj
+        targets[conv] = None
+
+    gated_macs = 0
+
+    def _hook(mod, _inp, out):
+        nonlocal gated_macs
+        # 1x1 conv: MACs = C_out * C_in * H_out * W_out  (per sample in the batch)
+        h, w = out.shape[-2], out.shape[-1]
+        gated_macs += mod.out_channels * mod.in_channels * h * w * out.shape[0]
+
+    handles = [c.register_forward_hook(_hook) for c in targets]
+    was_training = vis_enc.training
+    vis_enc.eval()
+    try:
+        with torch.no_grad():
+            vis_enc(x)
+    finally:
+        for h in handles:
+            h.remove()
+        if was_training:
+            vis_enc.train()
+
+    total = count_macs(vis_enc, x)
+    return float(gated_macs) / float(total) if total else 0.0
+
+
 def measure_activation_bytes(module: nn.Module, *inputs, **kwargs) -> int:
     """Sum of output-tensor bytes of every leaf submodule during one forward.
 
@@ -280,6 +331,8 @@ def measure_efficiency(
     energy_cfg: Optional[EnergyConfig] = None,
     fps: float = 20.0,
     recognizer: Optional[nn.Module] = None,
+    adafuse_ctrl: Optional[nn.Module] = None,
+    channel_util: float = 1.0,
 ) -> Dict[str, float]:
     """Measure GMACs / params / energy for one EgoAdapt task, policy-aware.
 
@@ -304,6 +357,12 @@ def measure_efficiency(
         utilisation:   per-modality keep fraction [vision, audio, behavior].
         frame_util:    AR keyframe keep-fraction (fraction of frames encoded).
         fps:           sensor sample rate (frames per second) for sensor duration.
+        adafuse_ctrl:  AdaFuseController attached to phi.vision_enc, or None. Its
+                       parameters are added to the reported params, and it identifies
+                       which convolutions ``channel_util`` may scale.
+        channel_util:  ASL/BA only — AdaFuse's mean channel keep-ratio
+                       (``util_channels`` from evaluate.py). 1.0 = every channel
+                       recomputed every frame, i.e. no channel-level saving.
 
     Returns dict: gmacs, params_M, energy_j (+ per-component breakdown).
     """
@@ -349,6 +408,13 @@ def measure_efficiency(
     z_b = phi.behavior_enc(B0)
 
     mac_v = count_macs(vis_enc, I0)
+    # AdaFuse (ASL/BA): a reused channel's producing convolution is not executed. Only
+    # that convolution's share of the encoder is scalable — see adafuse_gated_mac_share.
+    # AR is excluded because model.ab_temporal gates the ASL/BA path only.
+    adafuse_share = 0.0
+    if task != "ar" and adafuse_ctrl is not None and channel_util < 1.0:
+        adafuse_share = adafuse_gated_mac_share(vis_enc, I0, adafuse_ctrl)
+        mac_v = int(mac_v * (1.0 - adafuse_share * (1.0 - float(channel_util))))
     mac_a = count_macs(aud_enc, A0)
     mac_b = 0 if ar_no_behavior else count_macs(phi.behavior_enc, B0)
     mac_fuse = (count_macs(phi.fusion, z_v, z_a) if ar_no_behavior
@@ -448,6 +514,10 @@ def measure_efficiency(
     params += count_parameters(pi)
     if recognizer is not None:
         params += count_parameters(recognizer)
+    # The AdaFuse policies ship with the model and run at inference, so they belong in
+    # the Params column — counted only when the task actually executes them.
+    if adafuse_ctrl is not None and task != "ar":
+        params += count_parameters(adafuse_ctrl)
 
     return {
         "gmacs": total_macs / 1e9,
@@ -465,6 +535,8 @@ def measure_efficiency(
         "util_audio": util["audio"],
         "util_behavior": util["behavior"],
         "util_frames": eff_frame_util,
+        "util_channels": float(channel_util),
+        "adafuse_share": adafuse_share,
     }
 
 
@@ -483,3 +555,6 @@ def print_efficiency(eff: Dict[str, float], title: str = "EFFICIENCY") -> None:
     print(f"  {'-' * 36}")
     print(f"    {'util [V/A/B]':<20}"
           f"{eff['util_vision']:>5.2f}/{eff['util_audio']:.2f}/{eff['util_behavior']:.2f}")
+    if eff.get("util_channels", 1.0) < 1.0:
+        print(f"    {'AdaFuse keep':<20}{eff['util_channels']:>14.3f}")
+        print(f"    {'  gated MAC share':<20}{eff['adafuse_share']:>14.3f}")

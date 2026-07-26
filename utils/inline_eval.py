@@ -102,7 +102,10 @@ def run_inline_eval(*, stage, epoch, step, tasks, models, loaders, device,
                     tau, max_batches, logger, no_policy_ar):
     """Evaluate ``tasks`` on rank 0, print each table, append metrics to the eval CSV.
 
-    ``models`` is a dict of UNWRAPPED modules: {phi, pi_ar, pi_ab, recognizer}.
+    ``models`` is a dict of UNWRAPPED modules:
+    {phi, pi_ar, pi_ab, recognizer, adafuse_ctrl}. ``ab_temporal`` selects the ASL/BA
+    visual-path rung so mid-training numbers match what ``evaluate.py`` reports for the
+    same config.
     Returns the AR primary score (action/verb top-1) or None if AR was not evaluated
     — the caller uses it to decide whether to snapshot ``stageN_best.pt``.
     """
@@ -110,6 +113,8 @@ def run_inline_eval(*, stage, epoch, step, tasks, models, loaders, device,
     pi_ar      = models["pi_ar"]
     pi_ab      = models.get("pi_ab")
     recognizer = models["recognizer"]
+    ctrl       = models.get("adafuse_ctrl")
+    ab_temporal = models.get("ab_temporal", "none")
 
     print(f"\n{'┈'*60}")
     print(f"  ⏱  In-training eval — Stage {stage}  epoch {epoch}  "
@@ -128,13 +133,15 @@ def run_inline_eval(*, stage, epoch, step, tasks, models, loaders, device,
 
     if "asl" in tasks and "asl" in loaders and pi_ab is not None:
         r = evaluate_asl(phi, pi_ab, loaders["asl"], device,
-                         tau=tau, max_batches=max_batches)
+                         tau=tau, max_batches=max_batches,
+                         ab_temporal=ab_temporal, adafuse_ctrl=ctrl)
         print_asl_results(r)
         flat.update({f"asl_{k}": v for k, v in r.items()})
 
     if "ba" in tasks and "ba" in loaders and pi_ab is not None:
         r = evaluate_ba(phi, pi_ab, loaders["ba"], device,
-                        tau=tau, max_batches=max_batches)
+                        tau=tau, max_batches=max_batches,
+                        ab_temporal=ab_temporal, adafuse_ctrl=ctrl)
         print_ba_results(r)
         flat.update({f"ba_{k}": v for k, v in r.items()})
 

@@ -61,14 +61,29 @@ class FasterNetBlock(nn.Module):
                  tsm: bool = False, tsm_fold_div: int = 8):
         super().__init__()
         expanded = channels * expand
+        self.channels = channels
+        self.expanded = expanded
         self.shift  = TemporalShift(fold_div=tsm_fold_div) if tsm else nn.Identity()
         self.pconv  = PartialConv2d(channels, kernel_size=3, padding=1)
         self.pw_exp = nn.Conv2d(channels, expanded, 1, bias=False)
         self.bn     = nn.BatchNorm2d(expanded)
         self.pw_prj = nn.Conv2d(expanded, channels, 1, bias=False)
+        # Optional AdaFuse hook (models/adafuse.py). Stored as a one-element LIST so
+        # nn.Module.__setattr__ does not register the controller as a submodule — its
+        # parameters must stay outside phi's state_dict and outside phi's DDP wrap.
+        # None here means "no controller attached", which is the shipped default and
+        # leaves this block byte-identical to the pre-AdaFuse implementation.
+        self._adafuse_ctrl = None
+        self._adafuse_id   = None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.pw_prj(F.relu(self.bn(self.pw_exp(self.pconv(self.shift(x)))), inplace=True))
+        mid = F.relu(self.bn(self.pw_exp(self.pconv(self.shift(x)))), inplace=True)
+        ctrl = self._adafuse_ctrl[0] if self._adafuse_ctrl else None
+        if ctrl is not None and ctrl.enabled and ctrl.point == "expanded":
+            mid = ctrl.fuse(self._adafuse_id, x, mid)
+        h = self.pw_prj(mid)
+        if ctrl is not None and ctrl.enabled and ctrl.point == "residual":
+            h = ctrl.fuse(self._adafuse_id, x, h)
         return x + h
 
 
@@ -100,6 +115,8 @@ class VisionEncoder(nn.Module):
                  tsm: bool = False, tsm_fold_div: int = 8):
         super().__init__()
         self.tsm = tsm
+        # AdaFuse controller link — see FasterNetBlock for why this is a list.
+        self._adafuse_ctrl = None
         blk = lambda c: FasterNetBlock(c, tsm=tsm, tsm_fold_div=tsm_fold_div)  # noqa: E731
         self.embed = nn.Sequential(
             nn.Conv2d(in_channels, 32, kernel_size=4, stride=4, bias=False),
@@ -130,6 +147,12 @@ class VisionEncoder(nn.Module):
     def forward(self, x: torch.Tensor, n_segment: Optional[int] = None) -> torch.Tensor:
         if self.tsm:
             set_n_segment(self, n_segment)
+        # AdaFuse folds the time axis the same way TSM does, so it needs the same T.
+        # Pushed here (rather than left to the caller) so every existing call site —
+        # training steps, evaluate.py, efficiency measurement — stays correct without
+        # each one having to remember a second setter.
+        if self._adafuse_ctrl:
+            self._adafuse_ctrl[0].begin_forward(n_segment)
         x = self.embed(x)
         x = self.stage1(x)
         x = self.stage2(x)

@@ -40,6 +40,7 @@ from torch.utils.data import DataLoader
 from models.fusion import CrossModalStudentPhi, TemporalKeyframeHead
 from models.policy_pi_ar import PolicyNetAR
 from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from models.adafuse import build_adafuse, adafuse_lambda
 from models.teachers.tim_teacher import TIMTeacher
 from models.teachers.swl_teacher_lite import SWLTeacherLite
 
@@ -285,10 +286,13 @@ def run_stage1(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
 # ─────────────────────────────────────────────────────────────────────────────
 # ── STAGE 2 ───────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
-def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_tasks=("ar", "asl", "ba")):
+def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx,
+               train_tasks=("ar", "asl", "ba"), adafuse_ctrl=None):
     s2 = cfg.train.stage2
     lambdas   = list(cfg.loss.lambdas)
     lam_frame = float(getattr(cfg.loss, "lambda_frame", 1.0))   # AR keyframe budget
+    ab_temporal = ctx["ab_temporal"]
+    lam_chan_max = float(getattr(cfg.loss, "lambda_channel", 0.1))
 
     if is_main_process():
         print(f"  Training tasks: {list(train_tasks)}")
@@ -343,10 +347,28 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
 
     # phi is frozen here (eval + no_grad inside the steps) → not DDP-wrapped.
     # Only the policy nets receive gradients, so only they need DDP all-reduce.
+    # Freeze phi EXPLICITLY, not just by wrapping the forward in no_grad. Under
+    # ab_temporal="adafuse" the ASL/BA step must build a graph through phi so gradient
+    # can reach the channel policy, and phi's parameters would otherwise accumulate
+    # grads that no optimizer here ever clears or applies. Restored at the end of the
+    # stage so Stage 3 can finetune phi.
+    _phi_rg = [p.requires_grad for p in phi.parameters()]
+    for p in phi.parameters():
+        p.requires_grad_(False)
+
     pi_ar_ddp = wrap_ddp(pi_ar, ctx["local_rank"])
     pi_ab_ddp = wrap_ddp(pi_ab, ctx["local_rank"])
     opt_ar = build_adamw(pi_ar_ddp, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
-    opt_ab = build_adamw(pi_ab_ddp, lr=float(s2.lr), weight_decay=float(s2.weight_decay))
+    # The AdaFuse controller trains alongside pi_ab on the ASL/BA path. It is NOT
+    # DDP-wrapped — its policies are called from inside phi's blocks, so DDP's forward
+    # hook never fires; the training step all-reduces its grads explicitly instead
+    # (utils/distributed.allreduce_grads). phi itself stays frozen and unwrapped.
+    opt_ab_params = [{"params": [p for p in unwrap(pi_ab_ddp).parameters()
+                                 if p.requires_grad]}]
+    if adafuse_ctrl is not None:
+        opt_ab_params.append({"params": list(adafuse_ctrl.parameters())})
+    opt_ab = torch.optim.AdamW(opt_ab_params, lr=float(s2.lr),
+                               weight_decay=float(s2.weight_decay))
 
     # Tau anneals over the WHOLE stage: global_step counts every AR+ASL+BA batch,
     # so the denominator must too. Previously it only counted AR steps, which made
@@ -406,6 +428,8 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt_ab, device=device,
                     paper_gate=ctx["paper_gate"],
+                    ab_temporal=ab_temporal, adafuse_ctrl=adafuse_ctrl,
+                    lam_channel=adafuse_lambda(global_step, n_total, lam_chan_max),
                 )
                 logger.log(2, epoch, global_step, {f"asl_{k}": v for k, v in losses.items()})
                 global_step += 1
@@ -419,6 +443,8 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
                     gamma_miscls=float(cfg.loss.gamma_miscls),
                     tau=tau, optimizer=opt_ab, device=device,
                     paper_gate=ctx["paper_gate"],
+                    ab_temporal=ab_temporal, adafuse_ctrl=adafuse_ctrl,
+                    lam_channel=adafuse_lambda(global_step, n_total, lam_chan_max),
                 )
                 logger.log(2, epoch, global_step, {f"ba_{k}": v for k, v in losses.items()})
                 global_step += 1
@@ -433,7 +459,8 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
             stage=2, epoch=epoch, n_epochs=s2.epochs, step=global_step, ctx=ctx,
             tasks=eval_tasks,
             models={"phi": phi, "pi_ar": unwrap(pi_ar_ddp),
-                    "recognizer": recognizer, "pi_ab": unwrap(pi_ab_ddp)},
+                    "recognizer": recognizer, "pi_ab": unwrap(pi_ab_ddp),
+                    "adafuse_ctrl": adafuse_ctrl, "ab_temporal": ab_temporal},
             val_loaders=val_loaders, device=device, no_policy_ar=False,
         )
         if score is not None and score > best_score:
@@ -447,26 +474,44 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
     if is_main_process():
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_final.pt"),       unwrap(pi_ar_ddp), opt_ar, global_step, int(s2.epochs))
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_pi_ab_final.pt"), unwrap(pi_ab_ddp), opt_ab, global_step, int(s2.epochs))
+        if adafuse_ctrl is not None:
+            # Separate file: the controller's parameters deliberately live outside phi's
+            # state_dict, so phi's checkpoint cannot carry them.
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_adafuse_final.pt"),
+                            adafuse_ctrl, opt_ab, global_step, int(s2.epochs))
         print("  Stage 2 complete ✓")
+
+    # Un-freeze phi for Stage 3 (see the freeze above). Outside the rank guard: every
+    # rank must restore it, or Stage 3's DDP wrap and optimizer disagree across ranks.
+    for p, rg in zip(phi.parameters(), _phi_rg):
+        p.requires_grad_(rg)
     barrier()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ── STAGE 3 ───────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
-def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
+def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx,
+               pi_ab=None, adafuse_ctrl=None, train_tasks=("ar",)):
     """Stage-3 joint finetuning of phi + policy (Eq. 11).
 
-    Scope note: genuine joint training — where *both* phi and the policy receive
-    gradients — is well-defined only for AR, the task with a real (TIM) teacher.
-    The ASL/BA joint paths in train_step_joint either need an ASL teacher (not
-    wired here) or detach phi features (BA), so ASL/BA keep their Stage-2
-    policies (pi_ab). We persist the jointly-finetuned pi_ar below so evaluation
-    pairs the Stage-3 phi with its matching Stage-3 AR policy.
+    Scope note: AR is the only task with a real (TIM) teacher, so it is the only one
+    whose L_phi carries a distillation term. ASL/BA are finetuned by their policy loss
+    alone — ``train_step_joint`` skips the CFD term when no teacher is supplied rather
+    than distilling against a placeholder.
+
+    ASL/BA participate here (rather than stopping at their Stage-2 policies) when
+    ``train_tasks`` asks for them, because that is the only point in the pipeline where
+    phi is trainable AND EasyCom/AEA data is in play — which is what
+    ``model.ab_temporal='adafuse'`` needs in order to co-adapt the visual trunk with
+    the channel policy it learned in Stage 2.
     """
     s3 = cfg.train.stage3
     lambdas   = list(cfg.loss.lambdas)
     lam_frame = float(getattr(cfg.loss, "lambda_frame", 1.0))   # AR keyframe budget
+    ab_temporal  = ctx["ab_temporal"]
+    lam_chan_max = float(getattr(cfg.loss, "lambda_channel", 0.1))
+    run_ab       = pi_ab is not None and any(t in train_tasks for t in ("asl", "ba"))
     cfd_w   = CFDLossWeights(alpha=float(cfg.loss.alpha), beta=float(cfg.loss.beta), T=float(cfg.loss.T),
                              label_smoothing=float(getattr(cfg.loss, "label_smoothing", 0.0)))
 
@@ -511,6 +556,19 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
         {"params": unwrap(pi_ar_ddp).parameters(), "lr": float(s3.lr_pi),
          "weight_decay": float(s3.weight_decay)},
     ]
+    # ASL/BA joint finetuning: pi_ab shares lr_pi with pi_ar; the AdaFuse controller
+    # rides along at the same lr. The controller is deliberately NOT DDP-wrapped (its
+    # policies are invoked from inside phi's blocks, where DDP's forward hook never
+    # fires) — train_step_joint all-reduces its grads explicitly.
+    pi_ab_ddp = wrap_ddp(pi_ab, ctx["local_rank"]) if run_ab else None
+    if pi_ab_ddp is not None:
+        param_groups.append(
+            {"params": unwrap(pi_ab_ddp).parameters(), "lr": float(s3.lr_pi),
+             "weight_decay": float(s3.weight_decay)})
+    if adafuse_ctrl is not None:
+        param_groups.append(
+            {"params": adafuse_ctrl.parameters(), "lr": float(s3.lr_pi),
+             "weight_decay": float(s3.weight_decay)})
     if _bb_ids:
         param_groups.append(
             {"params": list(_phi.vision_enc.parameters()),
@@ -521,7 +579,35 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
              "weight_decay": float(s3.weight_decay)})
     opt = torch.optim.AdamW(param_groups)
 
-    n_total     = total_steps(loader, int(s3.epochs))
+    # ASL/BA train loaders — built only when those tasks are in scope so an AR-only
+    # Stage 3 does not pay for EasyCom/AEA dataset construction.
+    loader_asl3 = loader_ba3 = None
+    if run_ab and "asl" in train_tasks:
+        loader_asl3 = build_easycom_loader(
+            easycom_root=getattr(cfg.data, "easycom_root", None),
+            batch_size=s3.batch_size, T=int(cfg.data.sequence_T),
+            img_size=cfg.data.img_size, audio_T=cfg.data.audio_T,
+            behavior_T=cfg.model.behavior_T, n_classes_asl=cfg.model.n_classes_asl,
+            split="train", distributed=ctx["distributed"],
+        )
+    if run_ab and "ba" in train_tasks:
+        loader_ba3 = build_aea_loader(
+            aea_root=getattr(cfg.data, "aea_root", None),
+            batch_size=s3.batch_size, T=int(cfg.data.sequence_T),
+            img_size=cfg.data.img_size, audio_T=cfg.data.audio_T,
+            behavior_T=cfg.model.behavior_T, n_classes_ba=cfg.model.n_classes_ba,
+            split="train", distributed=ctx["distributed"],
+        )
+
+    # tau anneal + LR schedule must span EVERY step of the stage, AR and ASL/BA alike.
+    # Counting AR only is the same bug that made tau collapse to tau_end almost
+    # immediately in Stage 2 once ASL/BA steps were added.
+    steps_per_epoch3 = (
+        (len(loader)      if "ar" in train_tasks else 0)
+        + (len(loader_asl3) if loader_asl3 is not None else 0)
+        + (len(loader_ba3)  if loader_ba3  is not None else 0)
+    )
+    n_total     = max(steps_per_epoch3 * int(s3.epochs), 1)
     sched       = build_lr_scheduler(cfg, opt, n_total)
     _drop_ar_beh = not bool(getattr(cfg.model, "ar_use_behavior", True))
     _ema_decay3  = float(getattr(cfg.train, "ema_decay", 0.0))
@@ -533,18 +619,23 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
     # In-training eval: AR through the jointly-trained policy. Best (AR action top-1)
     # snapshots all three jointly-trained modules (phi + pi_ar + recognizer).
     do_eval     = ctx["eval"]["enabled"] and is_main_process()
-    val_loaders = build_val_loaders(cfg, ("ar",), ctx["eval"]["batch_size"]) if do_eval else {}
+    eval_tasks3 = tuple(t for t in ("ar", "asl", "ba") if t in train_tasks)
+    val_loaders = build_val_loaders(cfg, eval_tasks3, ctx["eval"]["batch_size"]) if do_eval else {}
     best_score  = -float("inf")
 
     if is_main_process():
         print(f"\n{'═'*60}")
-        print(f"  STAGE 3 — Joint Finetuning (phi + pi_ar)")
+        print(f"  STAGE 3 — Joint Finetuning (phi + pi_ar"
+              + (" + pi_ab" if run_ab else "")
+              + (f" + adafuse[{ab_temporal}]" if adafuse_ctrl is not None else "") + ")")
         print(f"  epochs={s3.epochs}  batch/gpu={s3.batch_size}  gpus={get_world_size()}  lr_phi={s3.lr_phi}  lr_pi={s3.lr_pi}")
         print(f"{'═'*60}")
 
     for epoch in range(int(s3.epochs)):
         set_epoch(loader, epoch)
-        for batch_seq in loader:
+        set_epoch(loader_asl3, epoch)
+        set_epoch(loader_ba3, epoch)
+        for batch_seq in (loader if "ar" in train_tasks else ()):
             B_actual = batch_seq["I_seq"].shape[0]
             T_actual = batch_seq["I_seq"].shape[1]
 
@@ -594,6 +685,42 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
                 ema3.update(phi_ddp)
             global_step += 1
 
+        # ── ASL / BA joint finetuning ────────────────────────────────────────
+        # Same optimizer as AR: params that receive no gradient on this batch keep
+        # grad=None after zero_grad(set_to_none=True), so AdamW skips them entirely
+        # (no spurious weight-decay-only updates to pi_ar on an ASL batch).
+        for ab_task, ab_loader in (("asl", loader_asl3), ("ba", loader_ba3)):
+            if ab_loader is None:
+                continue
+            for batch_seq in ab_loader:
+                tau = anneal_tau(global_step, n_total, float(cfg.tau.start),
+                                 float(cfg.tau.end), str(cfg.tau.schedule))
+                losses = train_step_joint(
+                    phi_ddp, pi_ab_ddp, batch_seq,
+                    teacher_logits_seq=None,          # no ASL/AEA teacher — see docstring
+                    cfd_w=cfd_w,
+                    lambdas=lambdas,
+                    lam_frame=lam_frame,
+                    gamma_miscls=float(cfg.loss.gamma_miscls),
+                    tau=tau,
+                    eta1=float(cfg.loss.eta1),
+                    eta2=float(cfg.loss.eta2),
+                    optimizer=opt,
+                    device=device,
+                    task=ab_task,
+                    paper_gate=ctx["paper_gate"],
+                    ab_temporal=ab_temporal,
+                    adafuse_ctrl=adafuse_ctrl,
+                    lam_channel=adafuse_lambda(global_step, n_total, lam_chan_max),
+                )
+                logger.log(3, epoch, global_step,
+                           {f"{ab_task}_{k}": v for k, v in losses.items()})
+                if sched is not None:
+                    sched.step()
+                if ema3 is not None:
+                    ema3.update(phi_ddp)
+                global_step += 1
+
         if (epoch + 1) % int(cfg.ckpt.save_every) == 0 and is_main_process():
             save_checkpoint(os.path.join(cfg.ckpt.dir, f"stage3_e{epoch+1:03d}.pt"),
                             unwrap(phi_ddp), opt, global_step, epoch + 1)
@@ -610,9 +737,11 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
         # stage3_*_best.pt trio so evaluate.py can load a matched best set. ────────
         score = _maybe_eval(
             stage=3, epoch=epoch, n_epochs=s3.epochs, step=global_step, ctx=ctx,
-            tasks=("ar",),
+            tasks=eval_tasks3,
             models={"phi": unwrap(phi_ddp), "pi_ar": unwrap(pi_ar_ddp),
-                    "recognizer": unwrap(recog_ddp), "pi_ab": None},
+                    "recognizer": unwrap(recog_ddp),
+                    "pi_ab": unwrap(pi_ab_ddp) if pi_ab_ddp is not None else None,
+                    "adafuse_ctrl": adafuse_ctrl, "ab_temporal": ab_temporal},
             val_loaders=val_loaders, device=device, no_policy_ar=False,
         )
         if score is not None and score > best_score:
@@ -640,6 +769,13 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
         # (only exists in "fixed" mode).
         if recog_ddp is not None:
             save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_recog_final.pt"), unwrap(recog_ddp), opt, global_step, int(s3.epochs))
+        if pi_ab_ddp is not None:
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_pi_ab_final.pt"),
+                            unwrap(pi_ab_ddp), opt, global_step, int(s3.epochs))
+        if adafuse_ctrl is not None:
+            # evaluate.py --ckpt_adafuse loads this; it is NOT inside stage3_final.pt.
+            save_checkpoint(os.path.join(cfg.ckpt.dir, "stage3_adafuse_final.pt"),
+                            adafuse_ctrl, opt, global_step, int(s3.epochs))
         print("  Stage 3 complete ✓")
     barrier()
 
@@ -656,8 +792,12 @@ def main():
     extra_parser.add_argument("--ckpt_recog",   default=None,
                               help="Pre-load temporal recognizer weights (required when "
                                    "starting at stage 2/3 with an existing phi)")
+    extra_parser.add_argument("--ckpt_adafuse", default=None,
+                              help="Pre-load AdaFuse channel-policy weights (required "
+                                   "when starting at stage 3 with ab_temporal=adafuse)")
     extra_parser.add_argument("--train_tasks",  default="ar,asl,ba",
-                              help="Comma-separated tasks to train in stage 2: ar,asl,ba (default: all)")
+                              help="Comma-separated tasks to train in stages 2 and 3: "
+                                   "ar,asl,ba (default: all)")
     known, remaining = extra_parser.parse_known_args()
 
     # parse_args_and_config handles --cfg and key=value overrides
@@ -813,6 +953,29 @@ def main():
         from utils.ckpt import load_checkpoint
         load_checkpoint(known.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
+    # ── ASL/BA visual-path rung (models/adafuse.py) ───────────────────────────
+    # Built AFTER phi's checkpoint load: the controller's parameters live outside phi's
+    # state_dict by design (so phi stays checkpoint-compatible and DDP-clean), which
+    # also means they need their own --ckpt_adafuse.
+    ab_temporal, adafuse_ctrl = build_adafuse(cfg, phi)
+    ctx["ab_temporal"] = ab_temporal
+    if adafuse_ctrl is not None:
+        adafuse_ctrl = adafuse_ctrl.to(device)
+        if known.ckpt_adafuse:
+            from utils.ckpt import load_checkpoint
+            load_checkpoint(known.ckpt_adafuse, adafuse_ctrl, device=device, strict=False)
+        elif known.start_stage > 2 and is_main_process():
+            print("\n[WARNING] Starting at stage 3 with ab_temporal='adafuse' but no "
+                  "--ckpt_adafuse: the channel policy is RANDOM. Pass "
+                  "checkpoints/stage2_adafuse_final.pt.\n")
+    if is_main_process():
+        _n = (sum(p.numel() for p in adafuse_ctrl.parameters()) / 1e6
+              if adafuse_ctrl is not None else 0.0)
+        print(f"  ab_temporal : {ab_temporal}"
+              + (f"  (blocks={len(adafuse_ctrl.policies)}, "
+                 f"point={adafuse_ctrl.point}, +{_n:.4f}M params)"
+                 if adafuse_ctrl is not None else ""))
+
     if (use_recognizer_head and known.start_stage > 1 and not known.ckpt_recog
             and is_main_process()):
         print("\n[WARNING] Starting at stage >= 2 without --ckpt_recog: the temporal "
@@ -820,15 +983,18 @@ def main():
               "stage-1 recognizer (checkpoints/stage1_recog_final.pt).\n")
 
     # ── Run stages ───────────────────────────────────────────────────────────
+    train_tasks = [t.strip() for t in known.train_tasks.split(",")]
+
     if known.start_stage <= 1:
         run_stage1(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx)
 
     if known.start_stage <= 2:
-        train_tasks = [t.strip() for t in known.train_tasks.split(",")]
-        run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_tasks=train_tasks)
+        run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx,
+                   train_tasks=train_tasks, adafuse_ctrl=adafuse_ctrl)
 
     if known.start_stage <= 3:
-        run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx)
+        run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx,
+                   pi_ab=pi_ab, adafuse_ctrl=adafuse_ctrl, train_tasks=train_tasks)
 
     logger.close()
     for _lg in ctx["eval_loggers"].values():

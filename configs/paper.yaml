@@ -49,6 +49,22 @@ model:
   # "per-frame 2D CNN + temporal average consensus" structure the paper describes —
   # that is literally TSM's own design — and leaves GMACs/Params/Energy unchanged.
   tsm: true
+  # ── ASL/BA visual-path temporal modelling ────────────────────────────────
+  # Rung of the ASL/BA ladder (models/adafuse.py):
+  #   none     plain per-frame FasterNet — the pre-AdaFuse baseline (default)
+  #   tsm      zero-parameter Temporal Shift Module (Lin et al., ICCV 2019). phi is
+  #            already trained with tsm: true on EPIC, so this rung needs NO retraining
+  #            — it is the cheapest datapoint in the ladder. It is still a zero-shot
+  #            transfer of a shift learned on EPIC to EasyCom/AEA, so a drop here is
+  #            not evidence that TSM does not help; compare after Stage 3.
+  #   adafuse  TSM + channel-wise keep/reuse (AdaFuse, Meng et al., ICLR 2021).
+  #            Requires training: Stage 2 learns the policy on a frozen phi, Stage 3
+  #            co-adapts phi with it. Checkpoint: stage{2,3}_adafuse_final.pt.
+  # AR is unaffected in every setting — this branch gates the ASL/BA path only.
+  ab_temporal: none
+  adafuse_blocks: all      # all | last3   (last3 == AdaFuse's "+Last" variant)
+  adafuse_point: residual  # residual | expanded  (expanded == the paper's insertion point)
+  adafuse_hidden_div: 8    # per-block policy hidden width = channels // this
   tsm_fold_div: 8         # 1/8 shifts forward, 1/8 backward, 3/4 stay in place (TSM §4.2)
 
   # Pooled AuditorySlowFast embedding width. When set, AR's audio token is produced
@@ -112,6 +128,12 @@ loss:
   gamma_miscls: 10.0
   lambdas: [1, 0.05, 0.03]
   lambda_frame: 1.0
+  # AdaFuse reuse incentive (models/adafuse.py, losses.channel_efficiency_loss).
+  # NOT optional when ab_temporal=adafuse: this repo's policy is c-only (keep/reuse,
+  # no destructive skip branch), so keep weakly dominates under a pure task loss and
+  # the policy collapses to "recompute everything" without it. Ramped 0 -> this value
+  # over the first 30% of the stage. AdaFuse's published value is 0.1.
+  lambda_channel: 0.1
   eta1:        0.95
   eta2:        1.2
   paper_efficiency_gate: true   # literal Eq. 9: L_pi = CE + sum(lambda_k * C_k),

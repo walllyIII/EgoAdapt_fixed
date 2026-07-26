@@ -188,9 +188,70 @@ inference). `measure_efficiency` subtracts whatever the task does not execute, a
 
 Both modes are implemented side by side in `models/fusion.py`, `train/stage{1,2,3}*.py`, `losses/distillation.py`, and `evaluate.py` — `recognizer=None` / `paper_gate=True` select the paper path, with no other code changes required. When starting a *new* research contribution that targets this gap (e.g. a different way to make policy selection actually affect AR accuracy), start from `configs/paper.yaml` as the honest baseline, not `configs/default.yaml`.
 
+### ASL/BA visual temporal modelling: `model.ab_temporal` (branch `upgrade/ab`)
+
+A three-rung ladder for the **ASL/BA** visual path. **AR is unaffected at every
+setting** — this branch is deliberately independent of `upgrade/ar`.
+
+| `model.ab_temporal` | what φ's vision encoder does | needs training? |
+|---|---|---|
+| `none` (default) | plain per-frame FasterNet — the pre-AdaFuse baseline | no |
+| `tsm` | zero-parameter TemporalShift (Lin et al., ICCV 2019) activated by passing `n_segment=T` | **no** — φ is already trained with `tsm: true` on EPIC and TSM is param-free, so this rung runs on an existing `stage1_final.pt`. It is still a *zero-shot transfer* of a shift learned on EPIC to EasyCom/AEA; a drop here is not evidence TSM does not help. Compare after Stage 3. |
+| `adafuse` | TSM **+** channel-wise keep/reuse (AdaFuse, Meng et al., ICLR 2021, arXiv:2102.05775) | yes — Stage 2 learns the policy on a frozen φ, Stage 3 co-adapts φ with it |
+
+`model.tsm: true` is required for `tsm`/`adafuse`; the mismatch **raises** rather than
+degrading quietly, because silently running rung 2 as rung 1 produces a plausible number
+for the wrong configuration.
+
+**Two deliberate deviations from AdaFuse** (`models/adafuse.py` documents both):
+- **c-only** — the paper's third `skip` branch (zero the channel) is dropped: it exists
+  only to save more FLOPs and is destructive. Consequence: `keep` weakly dominates
+  `reuse` under a pure task loss, so `loss.lambda_channel` (→
+  `losses.channel_efficiency_loss`, ramped from 0 over the first 30% of the stage) is
+  **required**, not optional — without it the policy collapses to recomputing everything.
+- **fusion at the residual output (width C), not the paper's 4C mid-block tensor.**
+  `FasterNetBlock` is `PConv → pw_exp(C→4C) → BN → ReLU → pw_prj(4C→C) → +x`; the
+  structurally matching point is `pw_prj`'s output. 4× smaller cache, and the theoretical
+  MAC saving is identical either way. `model.adafuse_point: expanded` restores the
+  paper's position for ablation.
+
+**Efficiency accounting.** The forward is dense and the saving is analytic — the same
+convention AdaFuse itself uses (it reports theoretical FLOPs; sparse channel kernels are
+slower on current hardware) and the same one this repo already applies to modality
+gating. `utils/efficiency.adafuse_gated_mac_share` **measures** the scalable share
+instead of hardcoding it, because it depends on `adafuse_blocks`, `adafuse_point` and
+the input resolution. At 224² it is **0.431**, so encoder saving = `0.431 × (1 − keep)`:
+17% at keep=0.6, 26% at keep=0.4, 43% at keep=0. Controller cost: **+0.056M params**.
+Note a saving is invisible when `util_vision → 0` — the modality policy already turned
+the encoder off, so there is nothing left to save.
+
+**DDP.** The per-block policies live in a separate top-level `AdaFuseController`, not
+inside φ (same reasoning as `TemporalKeyframeHead`), and blocks reach it through a
+one-element **list** (`blk._adafuse_ctrl = [ctrl]`) so `nn.Module.__setattr__` does not
+register it as a submodule of φ — its parameters must stay out of φ's `state_dict`.
+It is **not** DDP-wrapped: `fuse()` is called from inside `FasterNetBlock.forward`, so
+DDP's forward hook never fires. `utils/distributed.allreduce_grads` syncs it by hand
+after `backward()`. Checkpoints: `stage{2,3}_adafuse_final.pt`, loaded via
+`--ckpt_adafuse` (`train_all.py` / `evaluate.py` / `train_asl_ba.py`).
+
+**Stage 2 no longer wraps the ASL/BA φ forward in `no_grad`** when `adafuse` is on — the
+channel policy's Gumbel weights multiply φ's activations, so cutting the graph would
+leave the policy driven by the reuse incentive alone. φ's parameters are now frozen
+**explicitly** (`requires_grad_(False)`) in `run_stage2` and restored for Stage 3;
+freezing by `no_grad` alone would have let φ accumulate grads no optimizer clears.
+
+**Stage 3 now trains ASL/BA** (`run_stage3(..., train_tasks=...)`), which is the only
+point in the pipeline where φ is trainable *and* EasyCom/AEA data is in play.
+`train_step_joint` accepts `teacher_logits_seq=None` and drops the CFD term entirely for
+those tasks rather than distilling against a placeholder.
+
+Validate with `python verify_adafuse.py` before any run that touches this path. Every
+check there guards a **silent** failure (wrong fold layout, contaminated baseline rung,
+cut gradient, soft decisions at eval, leaked state_dict) — none of them crash training.
+
 ### Configuration System
 
-YAML configs loaded via `utils/config.py` into `DotDict` (attribute access: `cfg.train.stage1.lr`). CLI overrides use `key=value` syntax and are applied on top of YAML. Each config file is standalone (no inheritance) — `configs/debug.yaml` is a fast CPU config, `configs/default.yaml` is the full "fixed" run, `configs/paper.yaml` is the strict paper-reproduction run (see above).
+YAML configs loaded via `utils/config.py` into `DotDict` (attribute access: `cfg.train.stage1.lr`). CLI overrides use `key=value` syntax and are applied on top of YAML — `evaluate.py` accepts them too, so one config can be swept across `model.ab_temporal=none|tsm|adafuse` without editing YAML. Each config file is standalone (no inheritance) — `configs/debug.yaml` is a fast CPU config, `configs/default.yaml` is the full "fixed" run, `configs/paper.yaml` is the strict paper-reproduction run (see above).
 
 ### Data
 

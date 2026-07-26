@@ -34,6 +34,7 @@ import torch.nn.functional as F
 from models.fusion import CrossModalStudentPhi, TemporalKeyframeHead
 from models.policy_pi_ar import PolicyNetAR
 from models.policy_pi_avloc_ba import PolicyNetASL_BA
+from models.adafuse import build_adafuse
 from utils.config import load_config
 from utils.ckpt import load_checkpoint
 from utils.efficiency import measure_efficiency, print_efficiency, EnergyConfig
@@ -208,12 +209,48 @@ def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False
 
 # ── ASL ───────────────────────────────────────────────────────────────────────
 
+def _encode_ab_sequence(phi, batch, device, ab_temporal="none", adafuse_ctrl=None,
+                        tau=0.1):
+    """Encode one ASL/BA clip batch with phi and return (z_v, z_a, z_b, keep_ratio).
+
+    Shared by evaluate_asl / evaluate_ba so the two cannot drift apart in how they
+    fold the time axis — the same reason utils/frame_gating exists for the AR path.
+
+    One batched (B*T) forward, time-major within each clip, which is the layout
+    models/temporal_shift.py and models/adafuse.py both fold back apart. ``n_segment``
+    is passed only when model.ab_temporal asks for temporal modelling, so the "none"
+    rung reproduces the plain per-frame encoder exactly.
+    """
+    B, T = batch["I_seq"].shape[:2]
+    use_adafuse = (ab_temporal == "adafuse" and adafuse_ctrl is not None)
+    if adafuse_ctrl is not None:
+        adafuse_ctrl.eval()
+        # hard=True at eval: the keep/reuse decision must be discrete, otherwise the
+        # measured accuracy is produced by a soft blend that no sparse implementation
+        # could reproduce and the reported channel saving would be fictional.
+        adafuse_ctrl.set_state(tau=tau, hard=True, enabled=use_adafuse)
+
+    n_segment = T if ab_temporal in ("tsm", "adafuse") else None
+    I  = batch["I_seq"].reshape(B * T, *batch["I_seq"].shape[2:]).to(device)
+    A  = batch["A_seq"].reshape(B * T, *batch["A_seq"].shape[2:]).to(device)
+    Bx = batch["B_seq"].reshape(B * T, *batch["B_seq"].shape[2:]).to(device)
+
+    out = phi(I, A, Bx, n_segment=n_segment)
+    keep = adafuse_ctrl.keep_ratio().item() if use_adafuse else 1.0
+    return (out["z_v"].reshape(B, T, -1),
+            out["z_a"].reshape(B, T, -1),
+            out["z_b"].reshape(B, T, -1),
+            keep)
+
+
 @torch.no_grad()
-def evaluate_asl(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
+def evaluate_asl(phi, pi_ab, loader, device, tau=0.1, max_batches=None,
+                 ab_temporal="none", adafuse_ctrl=None):
     """
     mAP for Active Speaker Localization — matches paper Table 2.
 
     max_batches caps how many val batches are consumed (None = full loader).
+    ``ab_temporal`` / ``adafuse_ctrl`` select the visual-path rung (none | tsm | adafuse).
     """
     phi.eval()
     pi_ab.eval()
@@ -221,28 +258,16 @@ def evaluate_asl(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
     all_scores  = []
     all_labels  = []
     utilisation = torch.zeros(pi_ab.n_modalities)
+    keep_total  = 0.0
     n_batches   = 0
 
     for bi, batch in enumerate(loader):
         if max_batches is not None and bi >= max_batches:
             break
-        B, T = batch["I_seq"].shape[:2]
-        y    = batch["y_asl"].to(device)
+        y = batch["y_asl"].to(device)
 
-        z_v_seq, z_a_seq, z_b_seq = [], [], []
-        for t in range(T):
-            out = phi(
-                batch["I_seq"][:, t].to(device),
-                batch["A_seq"][:, t].to(device),
-                batch["B_seq"][:, t].to(device),
-            )
-            z_v_seq.append(out["z_v"])
-            z_a_seq.append(out["z_a"])
-            z_b_seq.append(out["z_b"])
-
-        z_v    = torch.stack(z_v_seq, dim=1)
-        z_a    = torch.stack(z_a_seq, dim=1)
-        z_b    = torch.stack(z_b_seq, dim=1)
+        z_v, z_a, z_b, keep = _encode_ab_sequence(
+            phi, batch, device, ab_temporal, adafuse_ctrl, tau)
         pi_out = pi_ab(z_v, z_a, z_b, tau=tau, hard=True, task="asl")
         masks  = pi_out["masks"]
         logits = pi_out["task_logits"]   # (B, 2)
@@ -252,6 +277,7 @@ def evaluate_asl(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
         all_labels.extend(y.cpu().numpy().tolist())
 
         utilisation += masks.mean(dim=[0, 1]).cpu()
+        keep_total  += keep
         n_batches   += 1
 
     utilisation /= max(n_batches, 1)
@@ -262,13 +288,15 @@ def evaluate_asl(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
         "util_vision":   utilisation[0].item(),
         "util_audio":    utilisation[1].item(),
         "util_behavior": utilisation[2].item(),
+        "util_channels": keep_total / max(n_batches, 1),
     }
 
 
 # ── BA ────────────────────────────────────────────────────────────────────────
 
 @torch.no_grad()
-def evaluate_ba(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
+def evaluate_ba(phi, pi_ab, loader, device, tau=0.1, max_batches=None,
+                ab_temporal="none", adafuse_ctrl=None):
     """
     Mean Angular Error (degrees ↓) for Behavior Anticipation — matches paper Table 3.
     Reports Gaze / Orientation / Trajectory at T=300ms / 500ms / 700ms.
@@ -283,40 +311,30 @@ def evaluate_ba(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
     gt_keys   = ["y_ba_gaze", "y_ba_orient", "y_ba_traj"]
     errs      = {b: {h: [] for h in horizons} for b in behaviors}
     utilisation = torch.zeros(pi_ab.n_modalities)
+    keep_total  = 0.0
     n_batches   = 0
 
     for bi, batch in enumerate(loader):
         if max_batches is not None and bi >= max_batches:
             break
-        B, T = batch["I_seq"].shape[:2]
 
-        z_v_seq, z_a_seq, z_b_seq = [], [], []
-        for t in range(T):
-            out = phi(
-                batch["I_seq"][:, t].to(device),
-                batch["A_seq"][:, t].to(device),
-                batch["B_seq"][:, t].to(device),
-            )
-            z_v_seq.append(out["z_v"])
-            z_a_seq.append(out["z_a"])
-            z_b_seq.append(out["z_b"])
-
-        z_v    = torch.stack(z_v_seq, dim=1)
-        z_a    = torch.stack(z_a_seq, dim=1)
-        z_b    = torch.stack(z_b_seq, dim=1)
+        z_v, z_a, z_b, keep = _encode_ab_sequence(
+            phi, batch, device, ab_temporal, adafuse_ctrl, tau)
         pi_out = pi_ab(z_v, z_a, z_b, tau=tau, hard=True, task="ba")
         masks  = pi_out["masks"]
         pred   = pi_out["ba_pred"]   # (B, 3, 3, 3): (B, n_horizons, n_behaviors, 3)
 
-        for bi, (beh, gt_key) in enumerate(zip(behaviors, gt_keys)):
+        # ``beh_i`` (not ``bi``) — the outer loop variable names the batch index.
+        for beh_i, (beh, gt_key) in enumerate(zip(behaviors, gt_keys)):
             if gt_key not in batch:
                 continue
             gt = batch[gt_key].to(device)   # (B, 3, 3)
             for hi, h in enumerate(horizons):
-                ae = _angular_error_deg(pred[:, hi, bi], gt[:, hi])
+                ae = _angular_error_deg(pred[:, hi, beh_i], gt[:, hi])
                 errs[beh][h].extend(ae.cpu().tolist())
 
         utilisation += masks.mean(dim=[0, 1]).cpu()
+        keep_total  += keep
         n_batches   += 1
 
     utilisation /= max(n_batches, 1)
@@ -328,6 +346,7 @@ def evaluate_ba(phi, pi_ab, loader, device, tau=0.1, max_batches=None):
     results["util_vision"]   = utilisation[0].item()
     results["util_audio"]    = utilisation[1].item()
     results["util_behavior"] = utilisation[2].item()
+    results["util_channels"] = keep_total / max(n_batches, 1)
     results["total_samples"] = len(errs["gaze"][300])
     return results
 
@@ -361,6 +380,8 @@ def print_asl_results(results: dict):
     print(f"  {'util_vision':<20}  {results['util_vision']:>10.2f}")
     print(f"  {'util_audio':<20}  {results['util_audio']:>10.2f}")
     print(f"  {'util_behavior':<20}  {results['util_behavior']:>10.2f}")
+    if results.get("util_channels", 1.0) < 1.0:
+        print(f"  {'util_channels':<20}  {results['util_channels']:>10.2f}")
 
 
 def print_ba_results(results: dict):
@@ -382,11 +403,14 @@ def print_ba_results(results: dict):
     print(f"  {'util_vision':<16}  {results.get('util_vision', float('nan')):>26.2f}")
     print(f"  {'util_audio':<16}  {results.get('util_audio', float('nan')):>26.2f}")
     print(f"  {'util_behavior':<16}  {results.get('util_behavior', float('nan')):>26.2f}")
+    if results.get("util_channels", 1.0) < 1.0:
+        print(f"  {'util_channels':<16}  {results['util_channels']:>26.2f}")
 
 
 # ── efficiency ──────────────────────────────────────────────────────────────
 
-def report_efficiency(phi, pi, task, loader, results, device, fps, recognizer=None):
+def report_efficiency(phi, pi, task, loader, results, device, fps, recognizer=None,
+                      adafuse_ctrl=None):
     """Measure & print GMACs / Params / Energy for a task (paper Tables 1–3
     efficiency columns).
 
@@ -412,6 +436,8 @@ def report_efficiency(phi, pi, task, loader, results, device, fps, recognizer=No
                 results.get("util_behavior", 1.0)]
         eff = measure_efficiency(
             phi, pi, task, sample, device=device, utilisation=util, fps=float(fps),
+            adafuse_ctrl=adafuse_ctrl,
+            channel_util=results.get("util_channels", 1.0),
         )
     print_efficiency(eff, f"{task.upper()} EFFICIENCY")
     results.update({
@@ -435,6 +461,9 @@ def main():
     parser.add_argument("--ckpt_pi_ab", default=None)
     parser.add_argument("--ckpt_recog", default=None,
                         help="AR temporal recognizer (TemporalKeyframeHead) checkpoint")
+    parser.add_argument("--ckpt_adafuse", default=None,
+                        help="AdaFuse channel-policy controller checkpoint "
+                             "(required when model.ab_temporal=adafuse)")
     parser.add_argument("--efficiency", dest="efficiency", action="store_true", default=True,
                         help="Report GMACs / Params / Energy per task (default: on)")
     parser.add_argument("--no-efficiency", dest="efficiency", action="store_false",
@@ -451,9 +480,15 @@ def main():
                              "behaviour; equivalent to compact only when TSM is off).")
     parser.add_argument("--fps", type=float, default=20.0,
                         help="Sensor sample rate (Hz) used for sensor-energy duration")
-    args = parser.parse_args()
+    # Same key=value override syntax train_all.py accepts, so a config can be re-run at
+    # a different setting without editing the YAML — needed to sweep model.ab_temporal
+    # across none / tsm / adafuse from one config file.
+    args, overrides = parser.parse_known_args()
+    bad = [a for a in overrides if "=" not in a or a.startswith("-")]
+    if bad:
+        parser.error(f"unrecognized arguments: {' '.join(bad)}")
 
-    cfg    = load_config(args.cfg)
+    cfg    = load_config(args.cfg, overrides)
     device = cfg.train.device
     d      = int(cfg.model.d)
     T      = int(cfg.data.sequence_T)
@@ -524,6 +559,24 @@ def main():
     if args.ckpt_pi_ab:
         load_checkpoint(args.ckpt_pi_ab, pi_ab, device=device, strict=False)
 
+    # ASL/BA visual-path rung (models/adafuse.py). Built AFTER phi's checkpoint load:
+    # the controller's parameters live outside phi's state_dict on purpose, so they
+    # need their own --ckpt_adafuse and must not be clobbered by phi's load.
+    ab_temporal, adafuse_ctrl = build_adafuse(cfg, phi)
+    if adafuse_ctrl is not None:
+        adafuse_ctrl = adafuse_ctrl.to(device)
+        if args.ckpt_adafuse:
+            load_checkpoint(args.ckpt_adafuse, adafuse_ctrl, device=device, strict=False)
+        else:
+            print("[evaluate][WARNING] model.ab_temporal='adafuse' but no "
+                  "--ckpt_adafuse given — the channel policy is RANDOM. ASL/BA "
+                  "numbers will be meaningless until you pass the trained controller "
+                  "(checkpoints/stage3_adafuse_final.pt).")
+    print(f"  ab_temporal: {ab_temporal}"
+          + (f"  (blocks={len(adafuse_ctrl.policies)}, point={adafuse_ctrl.point}, "
+             f"params={sum(p.numel() for p in adafuse_ctrl.parameters())/1e6:.4f}M)"
+             if adafuse_ctrl is not None else ""))
+
     run_ar  = args.task in ("ar",  "all")
     run_asl = args.task in ("asl", "all")
     run_ba  = args.task in ("ba",  "all")
@@ -568,10 +621,12 @@ def main():
             n_classes_asl=int(cfg.model.n_classes_asl),
             split="val",
         )
-        res = evaluate_asl(phi, pi_ab, easycom_loader, device, tau=args.tau)
+        res = evaluate_asl(phi, pi_ab, easycom_loader, device, tau=args.tau,
+                           ab_temporal=ab_temporal, adafuse_ctrl=adafuse_ctrl)
         print_asl_results(res)
         if args.efficiency:
-            report_efficiency(phi, pi_ab, "asl", easycom_loader, res, device, args.fps)
+            report_efficiency(phi, pi_ab, "asl", easycom_loader, res, device, args.fps,
+                              adafuse_ctrl=adafuse_ctrl)
 
     if run_ba:
         aea_loader = build_aea_loader(
@@ -584,10 +639,12 @@ def main():
             n_classes_ba=int(cfg.model.n_classes_ba),
             split="val",
         )
-        res = evaluate_ba(phi, pi_ab, aea_loader, device, tau=args.tau)
+        res = evaluate_ba(phi, pi_ab, aea_loader, device, tau=args.tau,
+                          ab_temporal=ab_temporal, adafuse_ctrl=adafuse_ctrl)
         print_ba_results(res)
         if args.efficiency:
-            report_efficiency(phi, pi_ab, "ba", aea_loader, res, device, args.fps)
+            report_efficiency(phi, pi_ab, "ba", aea_loader, res, device, args.fps,
+                              adafuse_ctrl=adafuse_ctrl)
 
     print(f"\n{'═'*60}")
     print("  Evaluation complete.")
