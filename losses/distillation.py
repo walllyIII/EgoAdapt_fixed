@@ -51,6 +51,41 @@ def kd_loss(
     return F.kl_div(p_s, p_t, reduction="batchmean") * (T ** 2)
 
 
+def exit_head_distillation_loss(
+    exit_logits: List[torch.Tensor],
+    final_logits: torch.Tensor,
+    T: float = 2.0,
+) -> dict:
+    """Distil every shallow AR exit from the original final policy output.
+
+    Both shallow and final logits have shape ``(B,T,2)``.  The final logits are
+    detached so this auxiliary objective cannot move the teacher target.  The
+    time dimension is flattened into the batch before KL computation, keeping
+    the loss scale independent of sequence length.
+    """
+    if not exit_logits:
+        zero = final_logits.new_zeros(())
+        return {"loss": zero, "per_head": [], "agreement": []}
+
+    teacher = final_logits.detach().reshape(-1, final_logits.shape[-1])
+    per_head = [
+        kd_loss(logits.reshape(-1, logits.shape[-1]), teacher, T=T)
+        for logits in exit_logits
+    ]
+    agreements = [
+        (
+            logits.detach().argmax(dim=-1)
+            == final_logits.detach().argmax(dim=-1)
+        ).float().mean()
+        for logits in exit_logits
+    ]
+    return {
+        "loss": torch.stack(per_head).mean(),
+        "per_head": per_head,
+        "agreement": agreements,
+    }
+
+
 def ce_loss(student_logits: torch.Tensor, labels: torch.Tensor,
             label_smoothing: float = 0.0) -> torch.Tensor:
     return F.cross_entropy(student_logits, labels, label_smoothing=label_smoothing)

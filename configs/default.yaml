@@ -34,6 +34,9 @@ loss:
   lambda_frame: 1.0       # AR keyframe-budget weight = visual cost lambda_visual=1 (paper Table 4)
   eta1:        0.95       # L_pi weight in joint loss (paper Table 14 optimal)
   eta2:        1.2        # L_phi weight in joint loss (paper Table 14 optimal)
+  ar_exit_kd_weight: 0.0  # 0 keeps the legacy policy path; >0 trains the three
+                          # layer-wise Exit Heads to match final keep/drop logits
+  ar_exit_kd_temperature: 2.0
   paper_efficiency_gate: false  # Policy efficiency-cost formula. false (default, "fixed"
                           # mode): smooth relaxation L_pi = gamma*CE + sum(lambda_k *
                           # frac_kept_k^2), unconditional. true ("paper" mode, see
@@ -65,6 +68,7 @@ train:
     batch_size:  32
     lr:          2.0e-4
     weight_decay: 1.0e-2
+    exit_head_only: false # true: load a trained pi_ar and update only Exit Heads
 
   stage3:
     epochs:      20

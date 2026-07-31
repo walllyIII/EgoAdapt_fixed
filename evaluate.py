@@ -71,7 +71,9 @@ def _angular_error_deg(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor
 
 @torch.no_grad()
 def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False,
-                max_batches=None, use_behavior=None, frame_gating="compact"):
+                max_batches=None, use_behavior=None, frame_gating="compact",
+                force_exit=None, exit_thresholds=None,
+                exit_confidence="mean", deterministic_exit=True):
     """
     Verb / Noun / Action top-1 accuracy — matches paper Table 1.
     Action is correct when BOTH verb and noun are correct.
@@ -110,6 +112,7 @@ def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False
     frame_util = 0.0          # mean fraction of frames the policy keeps
     n_batches  = 0
     has_noun   = False
+    exit_counts = torch.zeros(len(pi_ar.blocks) + 1, dtype=torch.long)
 
     for bi, batch in enumerate(loader):
         if max_batches is not None and bi >= max_batches:
@@ -136,8 +139,23 @@ def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False
             # "w/o TeMPLe": keep every frame, bypass pi_ar entirely.
             frame_mask = torch.ones(B, T, device=device)
         else:
-            pi_out     = pi_ar(z_audio_tensor, tau=tau, hard=True)
+            early_exit_requested = force_exit is not None or exit_thresholds is not None
+            pi_out = pi_ar(
+                z_audio_tensor,
+                tau=tau,
+                hard=True,
+                force_exit=force_exit,
+                exit_thresholds=exit_thresholds,
+                confidence_aggregation=exit_confidence,
+                deterministic=(deterministic_exit if early_exit_requested else False),
+            )
             frame_mask = pi_out["frame_mask"]        # (B, T) keyframe selection
+            if "exit_layer" in pi_out:
+                counts = torch.bincount(
+                    pi_out["exit_layer"].detach().cpu(),
+                    minlength=len(pi_ar.blocks) + 2,
+                )
+                exit_counts += counts[1:len(pi_ar.blocks) + 2]
 
         # ── 2. Vision + fusion on the KEPT frames only ───────────────────────
         # frame_gating="compact" (default) runs the visual encoder and the fusion
@@ -197,13 +215,20 @@ def evaluate_ar(phi, pi_ar, recognizer, loader, device, tau=0.1, no_policy=False
         n_batches  += 1
 
     frame_util /= max(n_batches, 1)
-    return {
+    results = {
         "verb_top1":     100 * verb_ok   / max(total, 1),
         "noun_top1":     100 * noun_ok   / max(total, 1) if has_noun else float("nan"),
         "action_top1":   100 * action_ok / max(total, 1) if has_noun else float("nan"),
         "total_samples": total,
         "util_frames":   frame_util,
     }
+    if exit_counts.sum() > 0:
+        layers = torch.arange(1, len(exit_counts) + 1)
+        results["exit_counts"] = exit_counts.tolist()
+        results["mean_exit_layer"] = (
+            (layers * exit_counts).sum().float() / exit_counts.sum()
+        ).item()
+    return results
 
 
 # ── ASL ───────────────────────────────────────────────────────────────────────
@@ -348,6 +373,12 @@ def print_ar_results(results: dict):
     print(f"  {'─'*32}")
     print(f"  {'total_samples':<20}  {results['total_samples']:>10}")
     print(f"  {'util_frames':<20}  {results['util_frames']:>10.2f}")
+    if "exit_counts" in results:
+        labels = [f"Head {i}" for i in range(1, len(results["exit_counts"]))]
+        labels.append("Final")
+        print(f"  {'mean_exit_layer':<20}  {results['mean_exit_layer']:>10.2f}")
+        for label, count in zip(labels, results["exit_counts"]):
+            print(f"  {('exit_' + label):<20}  {count:>10}")
 
 
 def print_asl_results(results: dict):
@@ -449,9 +480,35 @@ def main():
                              "are what actually produced the accuracy. mask: encode all T "
                              "frames and down-weight dropped ones in the pool (the old "
                              "behaviour; equivalent to compact only when TSM is off).")
+    parser.add_argument("--ar-force-exit", type=int, choices=(1, 2, 3), default=None,
+                        help="AR only: force Exit Head 1/2/3 for accuracy ablation.")
+    parser.add_argument("--ar-exit-thresholds", default=None,
+                        help="AR only: comma-separated confidence thresholds for "
+                             "dynamic layer exit, e.g. 0.90,0.85,0.80.")
+    parser.add_argument("--ar-exit-confidence", choices=("mean", "min", "max"),
+                        default="mean",
+                        help="Aggregate per-frame confidence into one sample score.")
+    parser.add_argument("--ar-exit-stochastic", action="store_true", default=False,
+                        help="Use Gumbel sampling for an early-exit mask. By default "
+                             "forced/dynamic early exit uses deterministic argmax.")
     parser.add_argument("--fps", type=float, default=20.0,
                         help="Sensor sample rate (Hz) used for sensor-energy duration")
     args = parser.parse_args()
+    exit_thresholds = None
+    if args.ar_exit_thresholds:
+        try:
+            exit_thresholds = [
+                float(value.strip())
+                for value in args.ar_exit_thresholds.split(",")
+            ]
+        except ValueError as exc:
+            parser.error(f"--ar-exit-thresholds must be comma-separated floats: {exc}")
+        if len(exit_thresholds) != 3:
+            parser.error("--ar-exit-thresholds requires exactly three values.")
+        if any(not 0.0 <= value <= 1.0 for value in exit_thresholds):
+            parser.error("--ar-exit-thresholds values must lie in [0, 1].")
+    if args.ar_force_exit is not None and exit_thresholds is not None:
+        parser.error("--ar-force-exit and --ar-exit-thresholds are mutually exclusive.")
 
     cfg    = load_config(args.cfg)
     device = cfg.train.device
@@ -551,11 +608,18 @@ def main():
             visual_feat_dim=int(getattr(cfg.model, "visual_feat_dim", 0)) or 2048,
         )
         res = evaluate_ar(phi, pi_ar, recognizer, epic_loader, device, tau=args.tau,
-                          no_policy=args.no_policy, frame_gating=args.frame_gating)
+                          no_policy=args.no_policy, frame_gating=args.frame_gating,
+                          force_exit=args.ar_force_exit,
+                          exit_thresholds=exit_thresholds,
+                          exit_confidence=args.ar_exit_confidence,
+                          deterministic_exit=not args.ar_exit_stochastic)
         print_ar_results(res)
-        if args.efficiency:
+        if args.efficiency and args.ar_force_exit is None and exit_thresholds is None:
             report_efficiency(phi, pi_ar, "ar", epic_loader, res, device, args.fps,
                               recognizer=recognizer)
+        elif args.efficiency:
+            print("[efficiency] Static GMAC reporting is skipped for layer early "
+                  "exit; use exit_counts/mean_exit_layer plus measured latency.")
 
     if run_asl:
         easycom_loader = build_easycom_loader(

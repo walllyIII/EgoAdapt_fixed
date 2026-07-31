@@ -9,8 +9,61 @@ from typing import Dict
 
 from models.fusion import CrossModalStudentPhi
 from models.policy_pi_ar import PolicyNetAR
-from losses.distillation import pi_ar_loss
+from losses.distillation import pi_ar_loss, exit_head_distillation_loss
 from utils.frame_gating import gated_phi_forward, mask_pool
+
+
+def train_step_exit_heads_ar(
+    phi: CrossModalStudentPhi,
+    pi_ar: PolicyNetAR,
+    batch_seq: Dict[str, torch.Tensor],
+    optimizer: torch.optim.Optimizer,
+    device: str = "cpu",
+    kd_temperature: float = 2.0,
+) -> Dict[str, float]:
+    """Train only the three shallow Exit Heads against a frozen final policy.
+
+    This is the clean second phase discussed in the implementation plan:
+    load a trained AR policy, freeze its original backbone/final head, and fit
+    each shallow projection to the final keep/drop logits.  Vision/fusion and
+    task recognition are deliberately skipped because the KD target is entirely
+    inside the audio policy network.
+    """
+    pi_ar.eval()
+    base_pi = getattr(pi_ar, "module", pi_ar)
+    base_pi.exit_heads.train()
+    phi.eval()
+
+    B, T = batch_seq["A_seq"].shape[:2]
+    A_seq = batch_seq["A_seq"].to(device)
+    optimizer.zero_grad()
+
+    with torch.no_grad():
+        z_audio_tensor = phi.encode_audio(
+            A_seq.reshape(B * T, *A_seq.shape[2:])
+        ).reshape(B, T, -1)
+
+    pi_out = pi_ar(
+        z_audio_tensor,
+        hard=False,
+        return_all_exits=True,
+        deterministic=True,
+    )
+    exit_kd = exit_head_distillation_loss(
+        pi_out["exit_logits"],
+        pi_out["logits_frame"],
+        T=kd_temperature,
+    )
+    exit_kd["loss"].backward()
+    optimizer.step()
+
+    result = {"loss": exit_kd["loss"].item(), "exit_kd": exit_kd["loss"].item()}
+    for i, (head_loss, agreement) in enumerate(
+        zip(exit_kd["per_head"], exit_kd["agreement"]), start=1
+    ):
+        result[f"exit{i}_kd"] = head_loss.item()
+        result[f"exit{i}_agreement"] = agreement.item()
+    return result
 
 
 def train_step_policy_ar(
@@ -26,6 +79,8 @@ def train_step_policy_ar(
     paper_gate: bool = False,
     use_behavior: bool = True,        # False → drop AR's dead constant behavior token
     frame_gating: str = "compact",    # "compact" → encode ONLY kept frames (matches eval)
+    exit_kd_weight: float = 0.0,      # >0 trains the three layer-wise Exit Heads
+    exit_kd_temperature: float = 2.0,
 ) -> Dict[str, float]:
     """
     Stage-2 AR policy training step (keyframe selection).
@@ -80,7 +135,12 @@ def train_step_policy_ar(
     # straight-through Gumbel (one-hot forward, soft gradient backward) for ∂L/∂mask
     # to still reach the policy. The soft mask (hard=False) is kept for the "mask"
     # path, where every frame is encoded and dropped frames can still carry gradient.
-    pi_out     = pi_ar(z_audio_tensor, tau=tau, hard=(frame_gating == "compact"))
+    pi_out     = pi_ar(
+        z_audio_tensor,
+        tau=tau,
+        hard=(frame_gating == "compact"),
+        return_all_exits=(exit_kd_weight > 0.0),
+    )
     frame_mask = pi_out["frame_mask"]                 # (B, T) keyframe keep-mask
 
     # ── 3. Vision + fusion on the KEPT frames only ────────────────────────────
@@ -118,6 +178,24 @@ def train_step_policy_ar(
     y = batch_seq["y"].to(device)
     losses = pi_ar_loss(task_logits, y, frame_mask, lam_frame, gamma=gamma_miscls,
                         paper_gate=paper_gate)
+
+    # Optional layer-wise exit training.  Each shallow projection learns the
+    # original full-depth policy's per-frame keep/drop distribution.  The final
+    # logits are detached inside the loss, so they remain the teacher rather than
+    # being pulled toward randomly initialised exits.
+    if exit_kd_weight > 0.0:
+        exit_kd = exit_head_distillation_loss(
+            pi_out["exit_logits"],
+            pi_out["logits_frame"],
+            T=exit_kd_temperature,
+        )
+        losses["exit_kd"] = exit_kd["loss"]
+        losses["loss"] = losses["loss"] + exit_kd_weight * exit_kd["loss"]
+        for i, (head_loss, agreement) in enumerate(
+            zip(exit_kd["per_head"], exit_kd["agreement"]), start=1
+        ):
+            losses[f"exit{i}_kd"] = head_loss
+            losses[f"exit{i}_agreement"] = agreement
 
     losses["loss"].backward()
     optimizer.step()

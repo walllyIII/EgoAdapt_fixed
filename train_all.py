@@ -46,7 +46,7 @@ from models.teachers.swl_teacher_lite import SWLTeacherLite
 # ── Train steps ───────────────────────────────────────────────────────────────
 from train.stage1_cfd import train_step as s1_step
 from train.stage1_cfd import train_step_seq as s1_step_seq
-from train.stage2_policy_ar import train_step_policy_ar
+from train.stage2_policy_ar import train_step_policy_ar, train_step_exit_heads_ar
 from train.stage2_policy_avloc_ba import train_step_policy_avloc_ba
 from train.stage3_joint import train_step_joint
 
@@ -289,9 +289,23 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
     s2 = cfg.train.stage2
     lambdas   = list(cfg.loss.lambdas)
     lam_frame = float(getattr(cfg.loss, "lambda_frame", 1.0))   # AR keyframe budget
+    exit_kd_weight = float(getattr(cfg.loss, "ar_exit_kd_weight", 0.0))
+    exit_kd_temperature = float(getattr(cfg.loss, "ar_exit_kd_temperature", 2.0))
+    exit_head_only = bool(getattr(s2, "exit_head_only", False))
+
+    if exit_head_only:
+        # Freeze the established policy; only the three new projections learn.
+        for param in pi_ar.parameters():
+            param.requires_grad = False
+        for param in pi_ar.exit_heads.parameters():
+            param.requires_grad = True
 
     if is_main_process():
         print(f"  Training tasks: {list(train_tasks)}")
+        if exit_head_only:
+            print("  AR early exit: head-only KD phase (backbone/final head frozen)")
+        elif exit_kd_weight > 0.0:
+            print(f"  AR early exit: joint auxiliary KD, weight={exit_kd_weight:g}")
 
     # ── AR loader ─────────────────────────────────────────────────────────────
     loader_ar = build_epic_seq_loader(
@@ -386,14 +400,26 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
                     tau_end=float(cfg.tau.end),
                     schedule=str(cfg.tau.schedule),
                 )
-                losses = train_step_policy_ar(
-                    phi, pi_ar_ddp, batch_seq, lam_frame,
-                    gamma_miscls=float(cfg.loss.gamma_miscls),
-                    tau=tau, optimizer=opt_ar, device=device,
-                    recognizer=recognizer, paper_gate=ctx["paper_gate"],
-                    use_behavior=bool(getattr(cfg.model, "ar_use_behavior", True)),
-                    frame_gating=str(getattr(cfg.train, "frame_gating", "compact")),
-                )
+                if exit_head_only:
+                    losses = train_step_exit_heads_ar(
+                        phi,
+                        pi_ar_ddp,
+                        batch_seq,
+                        optimizer=opt_ar,
+                        device=device,
+                        kd_temperature=exit_kd_temperature,
+                    )
+                else:
+                    losses = train_step_policy_ar(
+                        phi, pi_ar_ddp, batch_seq, lam_frame,
+                        gamma_miscls=float(cfg.loss.gamma_miscls),
+                        tau=tau, optimizer=opt_ar, device=device,
+                        recognizer=recognizer, paper_gate=ctx["paper_gate"],
+                        use_behavior=bool(getattr(cfg.model, "ar_use_behavior", True)),
+                        frame_gating=str(getattr(cfg.train, "frame_gating", "compact")),
+                        exit_kd_weight=exit_kd_weight,
+                        exit_kd_temperature=exit_kd_temperature,
+                    )
                 logger.log(2, epoch, global_step, {f"ar_{k}": v for k, v in losses.items()})
                 global_step += 1
 
@@ -448,6 +474,10 @@ def run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_ta
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_final.pt"),       unwrap(pi_ar_ddp), opt_ar, global_step, int(s2.epochs))
         save_checkpoint(os.path.join(cfg.ckpt.dir, "stage2_pi_ab_final.pt"), unwrap(pi_ab_ddp), opt_ab, global_step, int(s2.epochs))
         print("  Stage 2 complete ✓")
+    if exit_head_only:
+        # Do not accidentally carry the freeze into an optional Stage-3 run.
+        for param in pi_ar.parameters():
+            param.requires_grad = True
     barrier()
 
 
@@ -650,6 +680,8 @@ def run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx):
 def main():
     extra_parser = argparse.ArgumentParser(add_help=False)
     extra_parser.add_argument("--start_stage",  type=int, default=1, choices=[1, 2, 3])
+    extra_parser.add_argument("--end_stage",    type=int, default=3, choices=[1, 2, 3],
+                              help="Last stage to run (default: 3).")
     extra_parser.add_argument("--ckpt_phi",     default=None, help="Pre-load phi weights")
     extra_parser.add_argument("--ckpt_pi_ar",   default=None, help="Pre-load pi_ar weights for stage 3")
     extra_parser.add_argument("--ckpt_pi_ab",   default=None, help="Pre-load pi_ab weights for stage 2")
@@ -659,6 +691,8 @@ def main():
     extra_parser.add_argument("--train_tasks",  default="ar,asl,ba",
                               help="Comma-separated tasks to train in stage 2: ar,asl,ba (default: all)")
     known, remaining = extra_parser.parse_known_args()
+    if known.end_stage < known.start_stage:
+        extra_parser.error("--end_stage must be greater than or equal to --start_stage")
 
     # parse_args_and_config handles --cfg and key=value overrides
     import sys
@@ -695,6 +729,7 @@ def main():
         print(f"  world size  : {get_world_size()} gpu(s)  (distributed={ctx['distributed']})")
         print(f"  feature dim : {d}")
         print(f"  start stage : {known.start_stage}")
+        print(f"  end stage   : {known.end_stage}")
         print(f"  ckpt dir    : {cfg.ckpt.dir}")
         _ev = ctx["eval"]
         if _ev["enabled"]:
@@ -820,14 +855,14 @@ def main():
               "stage-1 recognizer (checkpoints/stage1_recog_final.pt).\n")
 
     # ── Run stages ───────────────────────────────────────────────────────────
-    if known.start_stage <= 1:
+    if known.start_stage <= 1 <= known.end_stage:
         run_stage1(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx)
 
-    if known.start_stage <= 2:
+    if known.start_stage <= 2 <= known.end_stage:
         train_tasks = [t.strip() for t in known.train_tasks.split(",")]
         run_stage2(cfg, phi, pi_ar, pi_ab, recognizer, device, logger, ctx, train_tasks=train_tasks)
 
-    if known.start_stage <= 3:
+    if known.start_stage <= 3 <= known.end_stage:
         run_stage3(cfg, phi, pi_ar, recognizer, teacher, device, logger, ctx)
 
     logger.close()
